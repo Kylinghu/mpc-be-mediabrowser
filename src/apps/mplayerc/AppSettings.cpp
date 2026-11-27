@@ -783,6 +783,7 @@ void CAppSettings::ResetSettings()
 	// Media browser drawer (Step 1)
 	bMediaBrowserEnabled = false;
 	iMediaBrowserWidthDIP = 340;
+	strMediaBrowserRoot.Empty();
 
 	// Save analog capture settings
 	iDefaultCaptureDevice = 0;
@@ -1470,6 +1471,7 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_TOOLBAR_SIZE, iToolbarSize, 24, 48);
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, bMediaBrowserEnabled);
 	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_WIDTHDIP, iMediaBrowserWidthDIP, 220, 600);
+	profile.ReadString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, strMediaBrowserRoot);
 	iToolbarSize -= iToolbarSize % 4;
 
 	// Save analog capture settings
@@ -1827,6 +1829,7 @@ void CAppSettings::SaveSettings()
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_USE_FLYBAR_ONTOP, fFlybarOnTop);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, bMediaBrowserEnabled);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_WIDTHDIP, iMediaBrowserWidthDIP);
+	profile.WriteString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, strMediaBrowserRoot);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_PLAYLISTFONTPERCENT, iPlsFontPercent);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_TOOLBAR_SIZE, iToolbarSize);
 

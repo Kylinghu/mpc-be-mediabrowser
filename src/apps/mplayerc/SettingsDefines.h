@@ -147,7 +147,7 @@
 #define IDS_RS_WEBSERVERCGI					L"CGIHandlers"
 #define IDS_RS_WEBDEFINDEX					L"DefaultPage"
 
-// ÎnlineServices
+// ï¿½nlineServices
 #define IDS_R_ONLINESERVICES				L"OnlineServices"
 #define IDS_R_YOUTUBECACHE					L"OnlineServices\\YoutubeCache"
 #define IDS_RS_YDL_ENABLE					L"YDLEnable"
@@ -367,6 +367,7 @@
 
 #define IDS_RS_MEDIABROWSER_ENABLED			L"MediaBrowserEnabled"
 #define IDS_RS_MEDIABROWSER_WIDTHDIP		L"MediaBrowserWidthDIP"
+#define IDS_RS_MEDIABROWSER_ROOT			L"MediaBrowserRoot"
 
 #define IDS_RS_DLGPROPX						L"DlgPropX"
 #define IDS_RS_DLGPROPY						L"DlgPropY"

@@ -21,6 +21,7 @@
 #pragma once
 
 #include <chrono>
+#include <map>
 
 class CMainFrame;
 
@@ -87,6 +88,8 @@ private:
 
 	CTreeCtrl m_tree;
 	CFont m_font;
+	CStringW m_rootFolder;                      // user-configured browse root (persisted)
+	std::map<HTREEITEM, CStringW> m_itemPaths;  // item -> full path ("" = expansion placeholder)
 
 	// top bar layout (client coordinates)
 	CRect r_Pin = { 0, 0, 0, 0 };
@@ -116,6 +119,14 @@ private:
 	bool ApplyMotionFrame();
 	void StopMotion();
 	void FinishMotion();
+
+	// real directory tree
+	void PopulateTree();
+	void PopulateFolderChildren(HTREEITEM hFolder);
+	void SetRootFolder(const CStringW& path);
+	void RefreshTree();
+	void PlayTreeFile(const CStringW& path);
+	void BrowseForRoot();
 
 	void ScaleFonts();
 	void ApplyTheme();
@@ -168,4 +179,7 @@ protected:
 	afx_msg int OnMouseActivate(CWnd* pDesktopWnd, UINT nHitTest, UINT message);
 	afx_msg void OnSize(UINT nType, int cx, int cy);
 	afx_msg BOOL OnMouseWheel(UINT nFlags, short zDelta, CPoint pt);
+	afx_msg void OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnTreeDblclk(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnDrawerContextMenu(CWnd* pWnd, CPoint point);
 };

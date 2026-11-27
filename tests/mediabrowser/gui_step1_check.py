@@ -51,7 +51,20 @@ ID_TOGGLE = 1205      # ID_VIEW_MEDIABROWSER_TOGGLE
 ID_ENABLE = 1204      # ID_VIEW_MEDIABROWSER_ENABLE
 
 SMOKE_INI = ("[Settings]\r\nMediaBrowserEnabled=1\r\nMediaBrowserWidthDIP=340\r\n"
+             "MediaBrowserRoot=%s\r\n"
              "[Audio]\r\nVolume=50\r\n")
+
+def make_smoke_fixture(root):
+    """Local media-named fixture tree: 20 root files + 3 folders x 12 files."""
+    import os as _os
+    _os.makedirs(root, exist_ok=True)
+    for i in range(1, 21):
+        open(_os.path.join(root, "根目录影片 %02d [1080p].mkv" % i), "w").close()
+    for sub in ("剧集 A", "剧集 B", "剧场版"):
+        d = _os.path.join(root, sub)
+        _os.makedirs(d, exist_ok=True)
+        for i in range(1, 13):
+            open(_os.path.join(d, "%s 第%02d话 测试条目 [1080p].mkv" % (sub, i)), "w").close()
 
 results = []
 
@@ -223,10 +236,12 @@ def main():
     if os.path.isfile(ini):
         with open(ini, "rb") as f:
             original_ini = f.read()
+    fixture = os.path.join(exe_dir, "smoke_media")
+    make_smoke_fixture(fixture)
     proc = None
     try:
         with open(ini, "w", encoding="utf-8", newline="") as f:
-            f.write(SMOKE_INI)
+            f.write(SMOKE_INI % fixture)
         proc = subprocess.Popen([exe], cwd=exe_dir)
         run_checks(proc)
     finally:

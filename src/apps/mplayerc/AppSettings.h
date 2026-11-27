@@ -737,6 +737,7 @@ public:
 	// Media browser drawer (Step 1)
 	bool			bMediaBrowserEnabled;
 	int				iMediaBrowserWidthDIP;
+	CStringW		strMediaBrowserRoot;
 
 	// OSD
 	union {

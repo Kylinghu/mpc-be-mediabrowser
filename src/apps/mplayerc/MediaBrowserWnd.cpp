@@ -73,6 +73,9 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_WM_MOUSEACTIVATE()
 	ON_WM_SIZE()
 	ON_WM_MOUSEWHEEL()
+	ON_NOTIFY(TVN_ITEMEXPANDING, 1, OnTreeItemExpanding)
+	ON_NOTIFY(NM_DBLCLK, 1, OnTreeDblclk)
+	ON_WM_CONTEXTMENU()
 END_MESSAGE_MAP()
 
 BOOL CMediaBrowserWnd::PreCreateWindow(CREATESTRUCT& cs)
@@ -118,40 +121,14 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	}
 	m_tree.SetFont(&m_font);
 
-	// Step 1 placeholder tree: real control on purpose, to expose child focus,
-	// wheel and WM_MOUSELEAVE problems early.
 	const CAppSettings& s = AfxGetAppSettings();
 	m_savedWidthDIP = std::clamp(s.iMediaBrowserWidthDIP, MIN_WIDTH_DIP, MAX_WIDTH_DIP);
+	m_rootFolder = s.strMediaBrowserRoot;
 
-	{
-		CString strFolder;
-		HTREEITEM hSeason1 = m_tree.InsertItem(L"剧集 / 第一季");
-		HTREEITEM hSeason2 = m_tree.InsertItem(L"剧集 / 第二季");
-		HTREEITEM hMovies = m_tree.InsertItem(L"剧场版");
-		m_tree.InsertItem(L"特别篇");
-
-		for (unsigned i = 1; i <= 24; i++) {
-			strFolder.Format(L"第一季 第%02u话 一个故意超长的标题名称用于尽早暴露横向滚动条与文本省略问题 [1080p][HEVC][AAC].mkv", i);
-			m_tree.InsertItem(strFolder, hSeason1);
-		}
-		for (unsigned i = 1; i <= 12; i++) {
-			strFolder.Format(L"第二季 第%02u话 测试条目 [1080p].mkv", i);
-			m_tree.InsertItem(strFolder, hSeason2);
-		}
-		m_tree.InsertItem(L"剧场版 01 时间轴的彼端 [2160p][HDR].mkv", hMovies);
-		m_tree.InsertItem(L"剧场版 02 群青的终章 [2160p][HDR].mkv", hMovies);
-		m_tree.InsertItem(L"剧场版 03 世界的答案 [2160p][HDR].mkv", hMovies);
-
-		// Collapsed roots would leave the tree without scrollable content.
-		m_tree.Expand(hSeason1, TVE_EXPAND);
-		m_tree.Expand(hSeason2, TVE_EXPAND);
-		m_tree.Expand(hMovies, TVE_EXPAND);
-		// Expanding scrolls to the last node; start at the top of the list.
-		m_tree.SelectItem(nullptr);
-		TreeView_EnsureVisible(m_tree.m_hWnd, hSeason1);
-	}
+	PopulateTree();
 
 	ApplyTheme();
+	
 
 	return 0;
 }
@@ -165,6 +142,218 @@ void CMediaBrowserWnd::OnDestroy()
 	}
 	ResetInteraction();
 	CWnd::OnDestroy();
+}
+
+// real directory tree
+
+namespace {
+	struct MediaBrowserEntry {
+		CStringW name;
+		bool folder = false;
+	};
+
+	bool MediaBrowserIsMediaFile(const CStringW& name)
+	{
+		const int dot = name.ReverseFind(L'.');
+		if (dot < 0) return false;
+		const CStringW ext = CStringW(name).Mid(dot).MakeLower();
+		CAppSettings& s = AfxGetAppSettings();
+		if (auto mfc = s.m_Formats.FindMediaByExt(ext)) {
+			return mfc->GetFileType() != TPlaylist;
+		}
+		return ext == L".iso";
+	}
+
+	void MediaBrowserScanDir(const CStringW& path, std::vector<MediaBrowserEntry>& out)
+	{
+		WIN32_FIND_DATAW fd = {};
+		HANDLE h = FindFirstFileW(path + L"\\*", &fd);
+		if (h == INVALID_HANDLE_VALUE) {
+			return;
+		}
+		do {
+			if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) {
+				continue;
+			}
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				// never descend through junctions/symlinks: expansion would recurse
+				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+					out.push_back({ fd.cFileName, true });
+				}
+			} else if (MediaBrowserIsMediaFile(fd.cFileName)) {
+				out.push_back({ fd.cFileName, false });
+			}
+		} while (FindNextFileW(h, &fd));
+		FindClose(h);
+		std::sort(out.begin(), out.end(), [](const MediaBrowserEntry& a, const MediaBrowserEntry& b) {
+			if (a.folder != b.folder) {
+				return a.folder; // folders first
+			}
+			const int r = StrCmpLogicalW(a.name, b.name);
+			return r ? r < 0 : a.name.CompareNoCase(b.name) < 0;
+		});
+	}
+}
+
+void CMediaBrowserWnd::PopulateTree()
+{
+	m_itemPaths.clear();
+	m_tree.DeleteAllItems();
+	m_tree.SelectItem(nullptr);
+
+	if (m_rootFolder.IsEmpty()) {
+		m_itemPaths[m_tree.InsertItem(L"右键设置媒体浏览器文件夹...")] = L"";
+		return;
+	}
+
+	CStringW rootName = m_rootFolder.Mid(m_rootFolder.ReverseFind(L'\\') + 1);
+	if (rootName.IsEmpty()) {
+		rootName = m_rootFolder;
+	}
+	const HTREEITEM hRoot = m_tree.InsertItem(rootName);
+	m_itemPaths[hRoot] = m_rootFolder;
+	m_itemPaths[m_tree.InsertItem(L"", hRoot)] = L""; // expansion placeholder
+
+	m_tree.Expand(hRoot, TVE_EXPAND);
+	m_tree.SelectItem(nullptr);
+	TreeView_EnsureVisible(m_tree.m_hWnd, hRoot);
+}
+
+void CMediaBrowserWnd::PopulateFolderChildren(HTREEITEM hFolder)
+{
+	const auto it = m_itemPaths.find(hFolder);
+	if (it == m_itemPaths.end() || it->second.IsEmpty()) {
+		return;
+	}
+
+	std::vector<MediaBrowserEntry> entries;
+	MediaBrowserScanDir(it->second, entries);
+	for (const auto& e : entries) {
+		const HTREEITEM hChild = m_tree.InsertItem(e.name, hFolder);
+		m_itemPaths[hChild] = it->second + L"\\" + e.name;
+		if (e.folder) {
+			m_itemPaths[m_tree.InsertItem(L"", hChild)] = L""; // expansion placeholder
+		}
+	}
+}
+
+void CMediaBrowserWnd::OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	auto* pNM = reinterpret_cast<NMTREEVIEW*>(pNMHDR);
+	*pResult = 0;
+
+	if (!(pNM->action & TVE_EXPAND)) {
+		return;
+	}
+
+	const auto it = m_itemPaths.find(pNM->itemNew.hItem);
+	if (it == m_itemPaths.end() || it->second.IsEmpty()) {
+		return;
+	}
+
+	// an empty-path child marks a folder whose content was not scanned yet
+	const HTREEITEM hDummy = m_tree.GetChildItem(pNM->itemNew.hItem);
+	if (hDummy) {
+		const auto dummy = m_itemPaths.find(hDummy);
+		if (dummy != m_itemPaths.end() && dummy->second.IsEmpty()) {
+			m_tree.DeleteItem(hDummy);
+			m_itemPaths.erase(dummy);
+			PopulateFolderChildren(pNM->itemNew.hItem);
+		}
+	}
+}
+
+void CMediaBrowserWnd::PlayTreeFile(const CStringW& path)
+{
+	std::list<CString> fns = { CString(path) };
+	m_pMainFrame->m_wndPlaylistBar.Append(fns, false);
+
+	auto pOMD = std::unique_ptr<OpenMediaData>(DNew OpenFileData());
+	static_cast<OpenFileData*>(pOMD.get())->fi = CStringW(path);
+	m_pMainFrame->OpenMedia(std::move(pOMD));
+}
+
+void CMediaBrowserWnd::OnTreeDblclk(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	auto* pNM = reinterpret_cast<NMTREEVIEW*>(pNMHDR);
+	*pResult = TRUE; // the handlers below fully own double-click behaviour
+
+	const auto it = m_itemPaths.find(pNM->itemNew.hItem);
+	if (it == m_itemPaths.end()) {
+		return;
+	}
+
+	if (it->second.IsEmpty()) {
+		if (m_rootFolder.IsEmpty()) {
+			BrowseForRoot(); // the hint row
+		}
+		return;
+	}
+
+	const DWORD attr = ::GetFileAttributesW(it->second.GetString());
+	if (attr == INVALID_FILE_ATTRIBUTES) {
+		return;
+	}
+
+	if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+		m_tree.Expand(pNM->itemNew.hItem, TVE_TOGGLE);
+	} else {
+		PlayTreeFile(it->second);
+	}
+}
+
+void CMediaBrowserWnd::RefreshTree()
+{
+	PopulateTree();
+}
+
+void CMediaBrowserWnd::SetRootFolder(const CStringW& path)
+{
+	CStringW p = path;
+	p.Trim();
+	while (p.GetLength() > 3 && (p[p.GetLength() - 1] == L'\\' || p[p.GetLength() - 1] == L'/')) {
+		p = p.Left(p.GetLength() - 1); // keep drive roots like "C:\"
+	}
+	const DWORD attr = ::GetFileAttributesW(p);
+	if (p.IsEmpty() || attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+		return;
+	}
+
+	m_rootFolder = p;
+	CAppSettings& s = AfxGetAppSettings();
+	s.strMediaBrowserRoot = m_rootFolder;
+	AfxGetProfile().WriteString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, m_rootFolder);
+	PopulateTree();
+}
+
+void CMediaBrowserWnd::BrowseForRoot()
+{
+	CFolderPickerDialog dialog(m_rootFolder.IsEmpty() ? CStringW() : CStringW(m_rootFolder),
+		OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR, this);
+	if (dialog.DoModal() == IDOK) {
+		SetRootFolder(dialog.GetPathName());
+	}
+}
+
+void CMediaBrowserWnd::OnDrawerContextMenu(CWnd* pWnd, CPoint point)
+{
+	if (point.x == -1 && point.y == -1) {
+		::GetCursorPos(&point);
+	}
+
+	CMenu menu;
+	VERIFY(menu.CreatePopupMenu());
+	menu.AppendMenuW(MF_STRING, 1, L"设置媒体浏览器文件夹...");
+	if (!m_rootFolder.IsEmpty()) {
+		menu.AppendMenuW(MF_STRING, 2, L"刷新");
+	}
+	m_pMainFrame->SetColorMenu(menu);
+
+	const int cmd = (int)menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD, point.x, point.y, this);
+	switch (cmd) {
+		case 1: BrowseForRoot(); break;
+		case 2: RefreshTree(); break;
+	}
 }
 
 void CMediaBrowserWnd::ScaleFonts()
