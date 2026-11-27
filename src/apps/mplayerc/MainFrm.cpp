@@ -1033,7 +1033,6 @@ void CMainFrame::OnClose()
 	KillTimer(TIMER_FLYBARWINDOWHIDER);
 	DestroyOSDBar();
 	DestroyFlyBar();
-	DestroyMediaBrowser();
 
 	CAppSettings& s = AfxGetAppSettings();
 

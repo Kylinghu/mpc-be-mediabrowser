@@ -1,4 +1,4 @@
-﻿/*
+/*
  * (C) 2026 see Authors.txt
  *
  * This file is part of MPC-BE.
@@ -26,6 +26,27 @@
 #include <commctrl.h>
 
 // CMediaBrowserWnd
+
+//#define MEDIABROWSER_TRACE 1
+#ifdef MEDIABROWSER_TRACE
+static void MbTrace(const wchar_t* fmt, ...)
+{
+	static bool enabled = [] { wchar_t b[8]; return GetEnvironmentVariableW(L"MEDIABROWSER_TRACE", b, 8) > 0; }();
+	if (!enabled) return;
+	wchar_t buf[512];
+	va_list args;
+	va_start(args, fmt);
+	_vsnwprintf_s(buf, _TRUNCATE, fmt, args);
+	va_end(args);
+	FILE* f = nullptr;
+	if (_wfopen_s(&f, L"MEDIABROWSER_TRACE.log", L"a, ccs=UTF-8") == 0 && f) {
+		fwprintf(f, L"%llu %s\n", (unsigned long long)GetTickCount64(), buf);
+		fclose(f);
+	}
+}
+#else
+#define MbTrace(...) ((void)0)
+#endif
 
 CMediaBrowserWnd::CMediaBrowserWnd(CMainFrame* pMainFrame)
 	: m_pMainFrame(pMainFrame)
@@ -91,7 +112,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	ScaleFonts();
 
 	if (!m_tree.Create(
-		WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+		WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
 		| TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS | TVS_SHOWSELALWAYS,
 		CRect(0, 0, 0, 0), this, 1)) {
 		return -1;
@@ -121,6 +142,14 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 		m_tree.InsertItem(L"剧场版 01 时间轴的彼端 [2160p][HDR].mkv", hMovies);
 		m_tree.InsertItem(L"剧场版 02 群青的终章 [2160p][HDR].mkv", hMovies);
 		m_tree.InsertItem(L"剧场版 03 世界的答案 [2160p][HDR].mkv", hMovies);
+
+		// Collapsed roots would leave the tree without scrollable content.
+		m_tree.Expand(hSeason1, TVE_EXPAND);
+		m_tree.Expand(hSeason2, TVE_EXPAND);
+		m_tree.Expand(hMovies, TVE_EXPAND);
+		// Expanding scrolls to the last node; start at the top of the list.
+		m_tree.SelectItem(nullptr);
+		TreeView_EnsureVisible(m_tree.m_hWnd, hSeason1);
 	}
 
 	ApplyTheme();
@@ -133,9 +162,6 @@ void CMediaBrowserWnd::OnDestroy()
 	DisarmTimers();
 	if (::IsWindow(m_tree.m_hWnd)) {
 		RemoveWindowSubclass(m_tree.m_hWnd, TreeSubclassProc, 1);
-		if (CoolSB_IsCoolScrollEnabled(m_tree.m_hWnd)) {
-			UninitializeCoolSB(m_tree.m_hWnd);
-		}
 	}
 	ResetInteraction();
 	CWnd::OnDestroy();
@@ -163,14 +189,10 @@ void CMediaBrowserWnd::ApplyTheme()
 {
 	const CAppSettings& s = AfxGetAppSettings();
 	if (::IsWindow(m_tree.m_hWnd)) {
-		// Install input tracking outside the optional scrollbar subclass.
-		RemoveWindowSubclass(m_tree.m_hWnd, TreeSubclassProc, 1);
-		const bool cool = !!CoolSB_IsCoolScrollEnabled(m_tree.m_hWnd);
-		if (s.bUseDarkTheme && !cool) {
-			InitializeCoolSB(m_tree.m_hWnd, ThemeRGB);
-		} else if (!s.bUseDarkTheme && cool) {
-			UninitializeCoolSB(m_tree.m_hWnd);
-		}
+		// Note: no CoolSB on the tree. CoolSB strips WS_VSCROLL and the native
+		// tree then ignores wheel/EnsureVisible/WM_VSCROLL entirely, which
+		// kills all scrolling. The native scrollbar stays until Step 2 brings
+		// the real (custom-drawn) tree control.
 		VERIFY(SetWindowSubclass(m_tree.m_hWnd, TreeSubclassProc, 1, reinterpret_cast<DWORD_PTR>(this)));
 		if (s.bUseDarkTheme) {
 			m_tree.SetBkColor(ThemeRGB(10, 15, 20));
@@ -280,7 +302,8 @@ void CMediaBrowserWnd::StartOneShotTimer(const UINT_PTR timerId, const DWORD del
 	// KillTimer does not flush a WM_TIMER already queued, so every timer carries
 	// a deadline that OnTimer validates before acting.
 	m_timerDeadline = GetTickCount64() + delayMs;
-	SetTimer(timerId, delayMs, nullptr);
+	const UINT_PTR ok = SetTimer(timerId, delayMs, nullptr);
+	MbTrace(L"StartOneShotTimer id=%u delay=%u ret=%u", (unsigned)timerId, (unsigned)delayMs, (unsigned)ok);
 }
 
 bool CMediaBrowserWnd::TimerExpired(const UINT_PTR /*timerId*/) const
@@ -290,6 +313,7 @@ bool CMediaBrowserWnd::TimerExpired(const UINT_PTR /*timerId*/) const
 
 void CMediaBrowserWnd::DisarmTimers()
 {
+	MbTrace(L"DisarmTimers");
 	if (::IsWindow(m_hWnd)) {
 		KillTimer(TIMER_SHOW);
 		KillTimer(TIMER_HIDE);
@@ -300,8 +324,10 @@ void CMediaBrowserWnd::DisarmTimers()
 void CMediaBrowserWnd::RequestShow()
 {
 	if (!m_pMainFrame->CanShowMediaBrowser() || ::GetCapture()) {
+		MbTrace(L"RequestShow rejected");
 		return;
 	}
+	MbTrace(L"RequestShow -> pending");
 
 	if (m_state == MBS_VISIBLE) {
 		UpdatePosition();
@@ -315,8 +341,10 @@ void CMediaBrowserWnd::RequestShow()
 void CMediaBrowserWnd::RequestHide()
 {
 	if (m_state != MBS_VISIBLE || IsAutoHideFrozen()) {
+		MbTrace(L"RequestHide rejected (state=%d frozen=%d)", (int)m_state, (int)IsAutoHideFrozen());
 		return;
 	}
+	MbTrace(L"RequestHide -> pending");
 
 	m_state = MBS_PENDING_HIDE;
 	StartOneShotTimer(TIMER_HIDE, HIDE_DELAY_MS);
@@ -324,6 +352,7 @@ void CMediaBrowserWnd::RequestHide()
 
 void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 {
+	MbTrace(L"HideDrawer suppress=%d restoreFocus=%d state=%d", (int)bSuppressAutoShow, (int)restoreFocus, (int)m_state);
 	DisarmTimers();
 
 	const bool bHadFocus = ::IsWindow(m_hWnd)
@@ -362,6 +391,7 @@ void CMediaBrowserWnd::ForceHide()
 void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_SHOW) {
+		MbTrace(L"timer SHOW: state=%d expired=%d", (int)m_state, (int)TimerExpired(nIDEvent));
 		if (m_state != MBS_PENDING_SHOW || !TimerExpired(nIDEvent)) {
 			return;
 		}
@@ -384,6 +414,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 	}
 
 	if (nIDEvent == TIMER_HIDE) {
+		MbTrace(L"timer HIDE: state=%d expired=%d", (int)m_state, (int)TimerExpired(nIDEvent));
 		if (m_state != MBS_PENDING_HIDE || !TimerExpired(nIDEvent)) {
 			return;
 		}
@@ -424,14 +455,26 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 		return;
 	}
 
+	if (ptScreen == m_lastHostMouseMovePt) {
+		// When the drawer hides/shows beneath a stationary cursor, Windows
+		// re-posts a WM_MOUSEMOVE with the same coordinates. It is not a real
+		// move: swallow it so it cannot clear the post-close suppression.
+		return;
+	}
+	m_lastHostMouseMovePt = ptScreen;
+
 	m_anchorRect = m_pMainFrame->GetVideoViewRect();
 
 	if (!m_pMainFrame->CanShowMediaBrowser()) {
+		MbTrace(L"hostmove: cannot show (state=%d)", (int)m_state);
 		if (IsDrawerVisible() || m_state == MBS_PENDING_SHOW) {
 			ForceHide();
 		}
 		return;
 	}
+	MbTrace(L"hostmove: state=%d inBand=%d overDrawer=%d suppress=%d shortcut=%d locked=%d",
+		(int)m_state, (int)IsInTriggerBand(ptScreen), (int)IsCursorOverDrawer(),
+		(int)m_bSuppressAutoShowUntilLeave, (int)m_bOpenedByShortcut, (int)m_bInteractionLocked);
 
 	const bool inBand = IsInTriggerBand(ptScreen);
 	const bool overDrawer = IsCursorOverDrawer();
@@ -564,6 +607,7 @@ bool CMediaBrowserWnd::HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoin
 
 void CMediaBrowserWnd::ScrollTree(UINT nFlags, short delta, CPoint pt)
 {
+	MbTrace(L"ScrollTree flags=%d delta=%d", (int)nFlags, (int)delta);
 	if (!m_bRoutingWheel && ::IsWindow(m_tree.m_hWnd)) {
 		m_bRoutingWheel = true;
 		m_tree.SendMessageW(WM_MOUSEWHEEL, MAKEWPARAM(nFlags, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
@@ -595,8 +639,9 @@ void CMediaBrowserWnd::TrackCurrentPointer()
 	}
 }
 
-void CMediaBrowserWnd::OnPointerEntered()
+void CMediaBrowserWnd::OnPointerEntered(const wchar_t* reason)
 {
+	MbTrace(L"OnPointerEntered via %s (state=%d)", reason, (int)m_state);
 	m_bOpenedByShortcut = false;
 	if (m_state == MBS_PENDING_HIDE) {
 		DisarmTimers();
@@ -609,8 +654,10 @@ void CMediaBrowserWnd::RecheckAutoHide()
 	if (m_state == MBS_HIDDEN || !IsDrawerVisible()) {
 		return;
 	}
-	if (IsCursorOverDrawer()) {
-		OnPointerEntered();
+	const bool over = IsCursorOverDrawer();
+	MbTrace(L"RecheckAutoHide: over=%d shortcut=%d frozen=%d state=%d", (int)over, (int)m_bOpenedByShortcut, (int)IsAutoHideFrozen(), (int)m_state);
+	if (over) {
+		OnPointerEntered(L"RecheckAutoHide");
 		TrackCurrentPointer();
 	} else if (!m_bOpenedByShortcut && !IsAutoHideFrozen()) {
 		RequestHide();
@@ -626,18 +673,18 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 	}
 	if (msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) {
 		drawer->TrackPointer(hwnd, msg == WM_NCMOUSEMOVE);
+		MbTrace(L"tree move: over=%d", (int)drawer->IsCursorOverDrawer());
 		if (drawer->IsCursorOverDrawer()) {
-			drawer->OnPointerEntered();
+			drawer->OnPointerEntered(L"tree-move");
 		} else {
 			drawer->RecheckAutoHide();
 		}
 	}
 	if (msg == WM_MOUSEWHEEL) {
-		// Handle native tree scrolling once; consume any propagation to the parent.
-		const bool wasRouting = drawer->m_bRoutingWheel;
-		drawer->m_bRoutingWheel = true;
-		DefSubclassProc(hwnd, msg, wp, lp);
-		drawer->m_bRoutingWheel = wasRouting;
+		// Consume the wheel so nothing propagates to the host volume logic;
+		// the native tree proc performs the scrolling itself.
+		const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+		MbTrace(L"tree wheel: delta=%d -> %d", (short)HIWORD(wp), (int)result);
 		return 0;
 	}
 	const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
@@ -706,7 +753,7 @@ void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 		// Client-area width drag: the right edge stays anchored to the view.
 		m_bDraggingWidth = true;
 		m_bInteractionLocked = true;
-		OnPointerEntered();
+		OnPointerEntered(L"drag-start");
 		SetCapture();
 		return;
 	}
@@ -718,7 +765,7 @@ void CMediaBrowserWnd::OnMouseMove(UINT nFlags, CPoint point)
 {
 	TrackPointer(m_hWnd);
 	if (IsCursorOverDrawer()) {
-		OnPointerEntered();
+		OnPointerEntered(L"drawer-move");
 	}
 
 	if (m_bDraggingWidth) {

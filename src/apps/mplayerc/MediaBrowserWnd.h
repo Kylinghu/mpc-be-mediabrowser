@@ -1,4 +1,4 @@
-﻿/*
+/*
  * (C) 2026 see Authors.txt
  *
  * This file is part of MPC-BE.
@@ -65,6 +65,8 @@ private:
 	bool m_bOpenedByShortcut = false;            // shortcut-opened: no auto-hide before first mouse entry
 	bool m_bRoutingWheel = false;
 	bool m_bDraggingWidth = false;
+	CPoint m_lastHostMouseMovePt{ -1, -1 };          // phantom WM_MOUSEMOVE suppression
+
 
 	int m_savedWidthDIP = 340;                   // user's preferred width, persisted
 	CRect m_anchorRect = { 0, 0, 0, 0 };         // m_wndView rect in screen coordinates
@@ -98,7 +100,7 @@ private:
 	void ApplyTheme();
 	void ResetInteraction();
 	void EndWidthDrag(bool saveWidth);
-	void OnPointerEntered();
+	void OnPointerEntered(const wchar_t* reason);
 	void RecheckAutoHide();
 	void TrackPointer(HWND hwnd, bool nonClient = false);
 	void TrackCurrentPointer();
