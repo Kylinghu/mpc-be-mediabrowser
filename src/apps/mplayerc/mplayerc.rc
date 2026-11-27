@@ -1,4 +1,4 @@
-// Microsoft Visual C++ generated resource script.
+﻿// Microsoft Visual C++ generated resource script.
 //
 #pragma code_page(65001)
 
@@ -1681,6 +1681,8 @@ BEGIN
         MENUITEM "St&atus",                     ID_VIEW_STATUS
         MENUITEM "Subresync",                   ID_VIEW_SUBRESYNC
         MENUITEM "Playlist",                    ID_VIEW_PLAYLIST
+        MENUITEM "Media Browser",               ID_VIEW_MEDIABROWSER_ENABLE
+        MENUITEM "Show Media Browser",          ID_VIEW_MEDIABROWSER_TOGGLE
         MENUITEM "Capture",                     ID_VIEW_CAPTURE
         MENUITEM "Shader Editor",               ID_VIEW_SHADEREDITOR
         MENUITEM "Navigation",                  ID_VIEW_NAVIGATION
@@ -1872,6 +1874,8 @@ BEGIN
             MENUITEM "S&tatus",                     ID_VIEW_STATUS
             MENUITEM "Subresync",                   ID_VIEW_SUBRESYNC
             MENUITEM "Playlist",                    ID_VIEW_PLAYLIST
+            MENUITEM "Media Browser",               ID_VIEW_MEDIABROWSER_ENABLE
+            MENUITEM "Show Media Browser",          ID_VIEW_MEDIABROWSER_TOGGLE
             MENUITEM "Capture",                     ID_VIEW_CAPTURE
             MENUITEM "Shader Editor",               ID_VIEW_SHADEREDITOR
             MENUITEM "Navigation",                  ID_VIEW_NAVIGATION
@@ -1951,6 +1955,8 @@ BEGIN
             MENUITEM "St&atus",                     ID_VIEW_STATUS
             MENUITEM "Subresync",                   ID_VIEW_SUBRESYNC
             MENUITEM "Playlist",                    ID_VIEW_PLAYLIST
+            MENUITEM "Media Browser",               ID_VIEW_MEDIABROWSER_ENABLE
+            MENUITEM "Show Media Browser",          ID_VIEW_MEDIABROWSER_TOGGLE
             MENUITEM "Capture",                     ID_VIEW_CAPTURE
             MENUITEM "Shader Editor",               ID_VIEW_SHADEREDITOR
             MENUITEM "Navigation",                  ID_VIEW_NAVIGATION
@@ -3558,6 +3564,8 @@ BEGIN
     IDS_AG_ZOOM_100         "Zoom 100%"
     IDS_AG_ZOOM_200         "Zoom 200%"
     IDS_AG_NEXT_AR_PRESET   "Next AR Preset"
+    IDS_AG_MEDIABROWSER_ENABLE "Toggle Media Browser Feature"
+    IDS_AG_MEDIABROWSER_TOGGLE "Show/Hide Media Browser"
     IDS_AG_VIDFRM_STRETCH   "VidFrm Stretch"
     IDS_AG_VIDFRM_INSIDE    "VidFrm Inside"
     IDS_AG_VIDFRM_OUTSIDE   "VidFrm Outside"

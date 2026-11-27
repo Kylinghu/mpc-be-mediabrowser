@@ -281,6 +281,8 @@ void CAppSettings::CreateCommands()
 	addcmd(ID_VIEW_ZOOM_200,			IDS_AG_ZOOM_200,			'3', FALT);
 	addcmd(ID_VIEW_ZOOM_AUTOFIT,		IDS_AG_ZOOM_AUTO_FIT,		'4', FALT);
 	addcmd(ID_ASPECTRATIO_NEXT,			IDS_AG_NEXT_AR_PRESET);
+	addcmd(ID_VIEW_MEDIABROWSER_ENABLE,	IDS_AG_MEDIABROWSER_ENABLE);
+	addcmd(ID_VIEW_MEDIABROWSER_TOGGLE,	IDS_AG_MEDIABROWSER_TOGGLE);
 	addcmd(ID_VIEW_VF_HALF,				IDS_AG_VIDFRM_HALF);
 	addcmd(ID_VIEW_VF_NORMAL,			IDS_AG_VIDFRM_NORMAL);
 	addcmd(ID_VIEW_VF_DOUBLE,			IDS_AG_VIDFRM_DOUBLE);
@@ -777,6 +779,10 @@ void CAppSettings::ResetSettings()
 	fFlybarOnTop = false;
 	iPlsFontPercent = 100;
 	iToolbarSize = 24;
+
+	// Media browser drawer (Step 1)
+	bMediaBrowserEnabled = false;
+	iMediaBrowserWidthDIP = 340;
 
 	// Save analog capture settings
 	iDefaultCaptureDevice = 0;
@@ -1462,6 +1468,8 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_USE_FLYBAR_ONTOP, fFlybarOnTop);
 	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_PLAYLISTFONTPERCENT, iPlsFontPercent, 100, 200);
 	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_TOOLBAR_SIZE, iToolbarSize, 24, 48);
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, bMediaBrowserEnabled);
+	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_WIDTHDIP, iMediaBrowserWidthDIP, 220, 600);
 	iToolbarSize -= iToolbarSize % 4;
 
 	// Save analog capture settings
@@ -1817,6 +1825,8 @@ void CAppSettings::SaveSettings()
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_CHAPTER_MARKER, fChapterMarker);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_USE_FLYBAR, fFlybar);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_USE_FLYBAR_ONTOP, fFlybarOnTop);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, bMediaBrowserEnabled);
+	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_WIDTHDIP, iMediaBrowserWidthDIP);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_PLAYLISTFONTPERCENT, iPlsFontPercent);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_TOOLBAR_SIZE, iToolbarSize);
 

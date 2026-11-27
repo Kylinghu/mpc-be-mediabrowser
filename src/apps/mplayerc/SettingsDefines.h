@@ -365,6 +365,9 @@
 #define IDS_RS_USE_FLYBAR					L"UseFlybar"
 #define IDS_RS_USE_FLYBAR_ONTOP				L"UseFlybarOnTop"
 
+#define IDS_RS_MEDIABROWSER_ENABLED			L"MediaBrowserEnabled"
+#define IDS_RS_MEDIABROWSER_WIDTHDIP		L"MediaBrowserWidthDIP"
+
 #define IDS_RS_DLGPROPX						L"DlgPropX"
 #define IDS_RS_DLGPROPY						L"DlgPropY"
 

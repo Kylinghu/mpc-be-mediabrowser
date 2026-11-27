@@ -1,4 +1,4 @@
-/*
+﻿/*
  * (C) 2003-2006 Gabest
  * (C) 2006-2026 see Authors.txt
  *
@@ -157,6 +157,12 @@ IMPLEMENT_DYNAMIC(CMainFrame, CFrameWnd)
 BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
 	ON_MESSAGE(WM_MPCVR_SWITCH_FULLSCREEN, OnMPCVRSwitchFullscreen)
 	ON_MESSAGE(WM_DXVASTATE_CHANGE, OnDXVAStateChange)
+	ON_MESSAGE(WM_MEDIABROWSER_FORCE_HIDE, OnMediaBrowserForceHide)
+
+	ON_COMMAND(ID_VIEW_MEDIABROWSER_ENABLE, OnViewMediaBrowserEnable)
+	ON_UPDATE_COMMAND_UI(ID_VIEW_MEDIABROWSER_ENABLE, OnUpdateViewMediaBrowserEnable)
+	ON_COMMAND(ID_VIEW_MEDIABROWSER_TOGGLE, OnViewMediaBrowserToggle)
+	ON_UPDATE_COMMAND_UI(ID_VIEW_MEDIABROWSER_TOGGLE, OnUpdateViewMediaBrowserToggle)
 
 	ON_MESSAGE(WM_HANDLE_CMDLINE, HandleCmdLine)
 
@@ -645,6 +651,7 @@ CMainFrame::CMainFrame() :
 	m_wndStatsBar(this),
 	m_wndStatusBar(this),
 	m_wndFlyBar(this),
+	m_wndMediaBrowser(this),
 	m_wndPreView(this),
 	m_wndPlaylistBar(this),
 	m_wndCaptureBar(this),
@@ -725,6 +732,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 	// Create FlyBar Window
 	CreateFlyBar();
+	// Create Media Browser drawer (no-op when the feature is disabled)
+	CreateMediaBrowser();
 	// Create OSD Window
 	CreateOSDBar();
 
@@ -1022,6 +1031,7 @@ void CMainFrame::OnClose()
 	KillTimer(TIMER_FLYBARWINDOWHIDER);
 	DestroyOSDBar();
 	DestroyFlyBar();
+	DestroyMediaBrowser();
 
 	CAppSettings& s = AfxGetAppSettings();
 
@@ -1316,6 +1326,13 @@ BOOL CMainFrame::PreCreateWindow(CREATESTRUCT& cs)
 
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 {
+	if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_ESCAPE
+			&& m_wndMediaBrowser.IsDrawerVisible()) {
+		// The drawer is visible: Esc closes it and never reaches the fullscreen logic.
+		m_wndMediaBrowser.CloseByUser();
+		return TRUE;
+	}
+
 	if (pMsg->message == WM_KEYDOWN) {
 		if (pMsg->wParam == VK_ESCAPE) {
 			const bool bEscapeNotAssigned = !AssignedKeyToCmd(VK_ESCAPE);
@@ -1377,6 +1394,7 @@ void CMainFrame::RecalcLayout(BOOL bNotify)
 
 	FlyBarSetPos();
 	OSDBarSetPos();
+	m_wndMediaBrowser.OnViewRectChanged();
 }
 
 static const bool IsMoveX(LONG x1, LONG x2, LONG y1, LONG y2)
@@ -1724,6 +1742,7 @@ void CMainFrame::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
 
 	FlyBarSetPos();
 	OSDBarSetPos();
+	m_wndMediaBrowser.OnViewRectChanged();
 
 	__super::OnGetMinMaxInfo(lpMMI);
 }
@@ -1813,6 +1832,87 @@ void CMainFrame::DestroyFlyBar()
 		}
 		m_wndFlyBar.DestroyWindow();
 	}
+}
+
+// media browser drawer
+
+bool CMainFrame::CanShowMediaBrowser() const
+{
+	if (!AfxGetAppSettings().bMediaBrowserEnabled) {
+		return false;
+	}
+
+	return !m_bClosingState
+		&& m_bAppActive
+		&& !IsIconic()
+		&& IsWindowVisible()
+		&& m_wndView.IsWindowVisible()
+		&& !IsD3DFullScreenMode()
+		&& !m_bIsMadVRExclusiveMode
+		&& !m_bIsMPCVRExclusiveMode;
+}
+
+CRect CMainFrame::GetVideoViewRect()
+{
+	CRect rect(0, 0, 0, 0);
+	if (m_wndView.GetSafeHwnd()) {
+		m_wndView.GetWindowRect(&rect);
+	}
+	return rect;
+}
+
+void CMainFrame::CreateMediaBrowser()
+{
+	if (AfxGetAppSettings().bMediaBrowserEnabled) {
+		m_wndMediaBrowser.Create(this);
+	}
+}
+
+void CMainFrame::DestroyMediaBrowser()
+{
+	if (::IsWindow(m_wndMediaBrowser.GetSafeHwnd())) {
+		m_wndMediaBrowser.ForceHide();
+		m_wndMediaBrowser.DestroyWindow();
+	}
+}
+
+void CMainFrame::OnViewMediaBrowserEnable()
+{
+	CAppSettings& s = AfxGetAppSettings();
+	s.bMediaBrowserEnabled = !s.bMediaBrowserEnabled;
+	s.SaveSettings();
+
+	if (!s.bMediaBrowserEnabled) {
+		DestroyMediaBrowser();
+	} else if (!::IsWindow(m_wndMediaBrowser.GetSafeHwnd())) {
+		m_wndMediaBrowser.Create(this);
+	}
+}
+
+void CMainFrame::OnUpdateViewMediaBrowserEnable(CCmdUI* pCmdUI)
+{
+	pCmdUI->SetCheck(AfxGetAppSettings().bMediaBrowserEnabled);
+}
+
+void CMainFrame::OnViewMediaBrowserToggle()
+{
+	if (AfxGetAppSettings().bMediaBrowserEnabled) {
+		m_wndMediaBrowser.ToggleByUser();
+	}
+}
+
+void CMainFrame::OnUpdateViewMediaBrowserToggle(CCmdUI* pCmdUI)
+{
+	pCmdUI->Enable(AfxGetAppSettings().bMediaBrowserEnabled);
+	pCmdUI->SetCheck(m_wndMediaBrowser.IsDrawerVisible());
+}
+
+LRESULT CMainFrame::OnMediaBrowserForceHide(WPARAM wParam, LPARAM lParam)
+{
+	UNREFERENCED_PARAMETER(wParam);
+	UNREFERENCED_PARAMETER(lParam);
+	m_wndMediaBrowser.ForceHide();
+	return 0;
 }
 
 
@@ -2012,6 +2112,7 @@ void CMainFrame::OnMove(int x, int y)
 
 	FlyBarSetPos();
 	OSDBarSetPos();
+	m_wndMediaBrowser.OnViewRectChanged();
 }
 
 void CMainFrame::OnSizing(UINT nSide, LPRECT pRect)
@@ -2060,6 +2161,7 @@ void CMainFrame::OnSizing(UINT nSide, LPRECT pRect)
 
 	FlyBarSetPos();
 	OSDBarSetPos();
+	m_wndMediaBrowser.OnViewRectChanged();
 
 #if _DEBUG
 	CString msg;
@@ -2071,6 +2173,12 @@ void CMainFrame::OnSizing(UINT nSide, LPRECT pRect)
 void CMainFrame::OnSize(UINT nType, int cx, int cy)
 {
 	__super::OnSize(nType, cx, cy);
+
+	if (nType == SIZE_MINIMIZED) {
+		m_wndMediaBrowser.ForceHide();
+	} else {
+		m_wndMediaBrowser.OnViewRectChanged();
+	}
 
 	if (m_OSD && IsD3DFullScreenMode()) {
 		m_OSD.OnSize(nType, cx, cy);
@@ -2107,6 +2215,7 @@ void CMainFrame::OnSize(UINT nType, int cx, int cy)
 	if (nType != SIZE_MINIMIZED) {
 		FlyBarSetPos();
 		OSDBarSetPos();
+		m_wndMediaBrowser.OnViewRectChanged();
 	}
 
 	if (nType == SIZE_MINIMIZED
@@ -2248,6 +2357,8 @@ LRESULT CMainFrame::OnDpiChanged(WPARAM wParam, LPARAM lParam)
 	}
 	RecalcLayout();
 
+	m_wndMediaBrowser.OnSettingsChanged();
+
 	return 0;
 }
 
@@ -2318,6 +2429,11 @@ void CMainFrame::OnSysCommand(UINT nID, LPARAM lParam)
 void CMainFrame::OnActivateApp(BOOL bActive, DWORD dwThreadID)
 {
 	__super::OnActivateApp(bActive, dwThreadID);
+
+	m_bAppActive = bActive;
+	if (!bActive) {
+		m_wndMediaBrowser.ForceHide();
+	}
 
 	if (bActive) {
 		if (!m_bHideCursor) {
@@ -3827,6 +3943,8 @@ void CMainFrame::OnLButtonDown(UINT nFlags, CPoint point)
 		return;
 	}
 
+	m_wndMediaBrowser.OnHostClick();
+
 	SetFocus();
 
 	if (GetPlaybackMode() == PM_DVD) {
@@ -4006,6 +4124,11 @@ BOOL CMainFrame::OnMouseWheel(UINT nFlags, short zDelta, CPoint point)
 			zDelta < 0 ? SetCursorPos(point.x - seek, point.y) : SetCursorPos(point.x, point.y);
 
 		return 0;
+	}
+
+	if (m_wndMediaBrowser.HandleExternalMouseWheel(zDelta)) {
+		// Wheel over the drawer: scroll the tree, never touch volume.
+		return TRUE;
 	}
 
 	ScreenToClient(&point);
@@ -4191,6 +4314,12 @@ void CMainFrame::OnMouseMove(UINT nFlags, CPoint point)
 			StopAutoHideCursor();
 			SetTimer(TIMER_MOUSEHIDER, 2000, nullptr);
 		}
+	}
+
+	{
+		CPoint ptScreen(point);
+		ClientToScreen(&ptScreen);
+		m_wndMediaBrowser.OnHostMouseMove(ptScreen);
 	}
 
 	m_lastMouseMove = point;
@@ -5537,6 +5666,10 @@ LRESULT CMainFrame::OnMPCVRSwitchFullscreen(WPARAM wParam, LPARAM lParam)
 	const auto& s = AfxGetAppSettings();
 	m_bIsMPCVRExclusiveMode = static_cast<bool>(wParam);
 
+	if (m_bIsMPCVRExclusiveMode) {
+		m_wndMediaBrowser.ForceHide();
+	}
+
 	m_OSD.Stop();
 	if (m_bIsMPCVRExclusiveMode) {
 		if (m_wndPlaylistBar.IsVisible()) {
@@ -5561,6 +5694,7 @@ LRESULT CMainFrame::OnMPCVRSwitchFullscreen(WPARAM wParam, LPARAM lParam)
 
 	FlyBarSetPos();
 	OSDBarSetPos();
+	m_wndMediaBrowser.OnViewRectChanged();
 
 	return 0;
 }
@@ -7569,6 +7703,7 @@ void CMainFrame::OnViewCaptionmenu()
 
 	FlyBarSetPos();
 	OSDBarSetPos();
+	m_wndMediaBrowser.OnViewRectChanged();
 }
 
 void CMainFrame::OnUpdateViewCaptionmenu(CCmdUI* pCmdUI)
@@ -11274,6 +11409,8 @@ void CMainFrame::ToggleFullscreen(bool fToNearest, bool fSwitchScreenResWhenHasT
 
 void CMainFrame::ToggleD3DFullscreen(bool fSwitchScreenResWhenHasTo)
 {
+	m_wndMediaBrowser.ForceHide();
+
 	if (m_pD3DFS) {
 		CAppSettings& s = AfxGetAppSettings();
 
@@ -14171,6 +14308,8 @@ void __stdcall MadVRExclusiveModeCallback(LPVOID context, int event)
 	CMainFrame* pFrame = (CMainFrame*)context;
 	if (event == ExclusiveModeIsAboutToBeEntered) {
 		pFrame->m_bIsMadVRExclusiveMode = true;
+		// The callback runs on madVR's thread: marshal the hide to the UI thread.
+		pFrame->PostMessageW(WM_MEDIABROWSER_FORCE_HIDE);
 	} else if (event == ExclusiveModeIsAboutToBeLeft) {
 		pFrame->m_bIsMadVRExclusiveMode = false;
 	}

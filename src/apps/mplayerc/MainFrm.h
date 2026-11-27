@@ -1,4 +1,4 @@
-/*
+﻿/*
  * (C) 2003-2006 Gabest
  * (C) 2006-2026 see Authors.txt
  *
@@ -25,6 +25,7 @@
 #include "PlayerChildView.h"
 #include "PlayerPreView.h"
 #include "PlayerFlyBar.h"
+#include "MediaBrowserWnd.h"
 #include "PlayerSeekBar.h"
 #include "PlayerToolBar.h"
 #include "PlayerInfoBar.h"
@@ -456,6 +457,8 @@ public:
 
 	bool IsD3DFullScreenMode() const;
 	bool CursorOnD3DFullScreenWindow() const;
+	bool CanShowMediaBrowser() const;
+	CRect GetVideoViewRect();
 	bool CanShowDialog() const;
 	void DestroyD3DWindow();
 
@@ -929,6 +932,12 @@ public:
 
 	LRESULT OnMPCVRSwitchFullscreen(WPARAM wParam, LPARAM lParam);
 	LRESULT OnDXVAStateChange(WPARAM wParam, LPARAM lParam);
+	LRESULT OnMediaBrowserForceHide(WPARAM wParam, LPARAM lParam);
+
+	afx_msg void OnViewMediaBrowserEnable();
+	afx_msg void OnUpdateViewMediaBrowserEnable(CCmdUI* pCmdUI);
+	afx_msg void OnViewMediaBrowserToggle();
+	afx_msg void OnUpdateViewMediaBrowserToggle(CCmdUI* pCmdUI);
 
 private:
 	std::mutex m_mutex_cmdLineQueue;
@@ -1174,8 +1183,11 @@ public:
 	CPlayerToolBar		m_wndToolBar;
 	CPlayerPlaylistBar	m_wndPlaylistBar;
 	CFlyBar				m_wndFlyBar;
+	CMediaBrowserWnd	m_wndMediaBrowser;
 	CPreView			m_wndPreView; // SmartSeek
 	bool				m_bWndPreViewOn = false;
+
+	bool				m_bAppActive = true;
 
 	bool m_bIsMadVRExclusiveMode = false;
 	bool m_bIsMPCVRExclusiveMode = false;
@@ -1183,6 +1195,9 @@ public:
 	void CreateFlyBar();
 	bool FlyBarSetPos();
 	void DestroyFlyBar();
+
+	void CreateMediaBrowser();
+	void DestroyMediaBrowser();
 
 	void CreateOSDBar();
 	bool OSDBarSetPos();

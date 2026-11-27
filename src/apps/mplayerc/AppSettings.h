@@ -734,6 +734,10 @@ public:
 	bool			fFlybarOnTop;
 	bool			fUseWin7TaskBar;
 
+	// Media browser drawer (Step 1)
+	bool			bMediaBrowserEnabled;
+	int				iMediaBrowserWidthDIP;
+
 	// OSD
 	union {
 		struct {
