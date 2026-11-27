@@ -247,9 +247,14 @@ def run_checks(proc):
     move_cursor(center_x, band_y)
     time.sleep(0.5)
     move_cursor(band_x, band_y)
-    t0 = time.time()
+    t0 = time.monotonic()
+    while not user32.IsWindowVisible(dw) and time.monotonic() - t0 < 0.6:
+        time.sleep(0.005)
+    onset = (time.monotonic() - t0) * 1000
     shown = wait_visible(dw, 0.8)
-    check("edge trigger shows drawer", shown, "settled=%.0fms" % ((time.time() - t0) * 1000))
+    settled = (time.monotonic() - t0) * 1000
+    check("edge trigger shows drawer", shown, "onset=%.0fms, settled=%.0fms (includes 100ms stability wait)" % (onset, settled))
+    check("edge trigger responds promptly", shown and onset <= 150, "onset=%.0fms" % onset)
 
     # 2. stays visible over the tree (child window)
     drc = rect_of(dw)
@@ -258,8 +263,12 @@ def run_checks(proc):
     check("stays visible over tree area", user32.IsWindowVisible(dw))
 
     # 3. auto hide after leaving
+    t0 = time.monotonic()
     move_cursor(center_x, band_y)
-    check("auto hides after leaving", wait_hidden(dw, 1.3))
+    hidden = wait_hidden(dw, 0.8)
+    hide_ms = (time.monotonic() - t0) * 1000
+    check("auto hides after leaving", hidden, "elapsed=%.0fms" % hide_ms)
+    check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
 
     # 4. Esc close + re-trigger suppression
     move_cursor(band_x, band_y)
@@ -348,6 +357,16 @@ def run_checks(proc):
     post_command(main_hwnd, ID_TOGGLE)
     time.sleep(0.4)
     check("toggle command closes drawer", not user32.IsWindowVisible(dw))
+
+    # Reverse a closing transition without waiting for the endpoint.
+    post_command(main_hwnd, ID_TOGGLE)
+    check("opens before reversal", wait_visible(dw, 0.8))
+    post_command(main_hwnd, ID_TOGGLE)
+    time.sleep(0.06)
+    post_command(main_hwnd, ID_TOGGLE)
+    check("toggle reverses closing transition", wait_visible(dw, 0.8))
+    post_command(main_hwnd, ID_TOGGLE)
+    check("reversed drawer closes normally", wait_hidden(dw, 0.8))
 
     # 8. minimize force-hides, restore works
     # The toggle-close suppresses auto-show like Esc does: the suppression is
