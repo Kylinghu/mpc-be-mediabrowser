@@ -41,6 +41,11 @@ FOR /F "delims=" %%A IN ('%gitexe% log -1 --date^=format:%%Y-%%m-%%d --pretty^=f
 
 :CHANGE_CHECK
 
+REM Lang\mpcresources.*.dll carry FileVersion 1.9.3.0. MPC-BE refuses a
+REM language pack whose version does not match the exe, so the build number
+REM is pinned to 0 (the git hash below still identifies the source state).
+SET GIT_REV_COUNT=0
+
 SET SrcManifest="src\apps\mplayerc\res\mpc-be.exe.manifest.conf"
 SET DstManifest="src\apps\mplayerc\res\mpc-be.exe.manifest"
 
