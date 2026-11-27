@@ -1683,6 +1683,8 @@ BEGIN
         MENUITEM "状态栏(&A)",               ID_VIEW_STATUS
         MENUITEM "字幕同步编辑器",                  ID_VIEW_SUBRESYNC
         MENUITEM "播放列表",                  ID_VIEW_PLAYLIST
+        MENUITEM "媒体浏览器",                 ID_VIEW_MEDIABROWSER_ENABLE
+        MENUITEM "显示媒体浏览器",             ID_VIEW_MEDIABROWSER_TOGGLE
         MENUITEM "捕获",                    ID_VIEW_CAPTURE
         MENUITEM "着色编辑器",                 ID_VIEW_SHADEREDITOR
         MENUITEM "导航",                          ID_VIEW_NAVIGATION
@@ -1874,6 +1876,8 @@ BEGIN
             MENUITEM "状态栏(&T)",                     ID_VIEW_STATUS
             MENUITEM "字幕同步编辑器",                        ID_VIEW_SUBRESYNC
             MENUITEM "播放列表",                        ID_VIEW_PLAYLIST
+            MENUITEM "媒体浏览器",                 ID_VIEW_MEDIABROWSER_ENABLE
+            MENUITEM "显示媒体浏览器",             ID_VIEW_MEDIABROWSER_TOGGLE
             MENUITEM "捕捉",                          ID_VIEW_CAPTURE
             MENUITEM "着色编辑器",                       ID_VIEW_SHADEREDITOR
             MENUITEM "导航",                          ID_VIEW_NAVIGATION
@@ -1953,6 +1957,8 @@ BEGIN
             MENUITEM "状态栏(&A)",               ID_VIEW_STATUS
             MENUITEM "字幕同步编辑器",                  ID_VIEW_SUBRESYNC
             MENUITEM "播放列表",                  ID_VIEW_PLAYLIST
+            MENUITEM "媒体浏览器",                 ID_VIEW_MEDIABROWSER_ENABLE
+            MENUITEM "显示媒体浏览器",             ID_VIEW_MEDIABROWSER_TOGGLE
             MENUITEM "捕获",                    ID_VIEW_CAPTURE
             MENUITEM "着色编辑器",                 ID_VIEW_SHADEREDITOR
             MENUITEM "导航",                          ID_VIEW_NAVIGATION
@@ -3538,6 +3544,9 @@ BEGIN
     IDS_AG_ZOOM_100         "缩放 100%"
     IDS_AG_ZOOM_200         "缩放 200%"
     IDS_AG_NEXT_AR_PRESET   "下一个高宽比预设"
+    IDS_AG_MEDIABROWSER_ENABLE "切换媒体浏览器功能"
+    IDS_AG_MEDIABROWSER_TOGGLE "显示/隐藏媒体浏览器"
+    IDS_MEDIABROWSER_TITLE     "媒体浏览器"
     IDS_AG_VIDFRM_STRETCH   "视频画面拉伸"
     IDS_AG_VIDFRM_INSIDE    "视频画面内"
     IDS_AG_VIDFRM_OUTSIDE   "视频画面外"
