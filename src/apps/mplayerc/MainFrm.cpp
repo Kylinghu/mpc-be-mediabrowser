@@ -980,6 +980,8 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 void CMainFrame::OnDestroy()
 {
+	DestroyMediaBrowser();
+
 	WTSUnRegisterSessionNotification();
 
 	ShowTrayIcon(false);
@@ -1863,8 +1865,10 @@ CRect CMainFrame::GetVideoViewRect()
 
 void CMainFrame::CreateMediaBrowser()
 {
-	if (AfxGetAppSettings().bMediaBrowserEnabled) {
-		m_wndMediaBrowser.Create(this);
+	auto& s = AfxGetAppSettings();
+	if (s.bMediaBrowserEnabled && !m_wndMediaBrowser.Create(this)) {
+		s.bMediaBrowserEnabled = false;
+		AfxGetProfile().WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, false);
 	}
 }
 
@@ -1880,13 +1884,12 @@ void CMainFrame::OnViewMediaBrowserEnable()
 {
 	CAppSettings& s = AfxGetAppSettings();
 	s.bMediaBrowserEnabled = !s.bMediaBrowserEnabled;
-	s.SaveSettings();
-
-	if (!s.bMediaBrowserEnabled) {
+	if (s.bMediaBrowserEnabled) {
+		CreateMediaBrowser();
+	} else {
 		DestroyMediaBrowser();
-	} else if (!::IsWindow(m_wndMediaBrowser.GetSafeHwnd())) {
-		m_wndMediaBrowser.Create(this);
 	}
+	AfxGetProfile().WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, s.bMediaBrowserEnabled);
 }
 
 void CMainFrame::OnUpdateViewMediaBrowserEnable(CCmdUI* pCmdUI)
@@ -2176,8 +2179,6 @@ void CMainFrame::OnSize(UINT nType, int cx, int cy)
 
 	if (nType == SIZE_MINIMIZED) {
 		m_wndMediaBrowser.ForceHide();
-	} else {
-		m_wndMediaBrowser.OnViewRectChanged();
 	}
 
 	if (m_OSD && IsD3DFullScreenMode()) {
@@ -4110,6 +4111,10 @@ LRESULT CMainFrame::OnXButtonUp(WPARAM wParam, LPARAM lParam)
 
 BOOL CMainFrame::OnMouseWheel(UINT nFlags, short zDelta, CPoint point)
 {
+	if (m_wndMediaBrowser.HandleExternalMouseWheel(nFlags, zDelta, point)) {
+		return TRUE;
+	}
+
 	m_bWaitingRButtonUp = false;
 	CancelLeftLongPressSpeed(true);
 	m_bLeftLongPressSpeedDelayedClick = false;
@@ -4124,11 +4129,6 @@ BOOL CMainFrame::OnMouseWheel(UINT nFlags, short zDelta, CPoint point)
 			zDelta < 0 ? SetCursorPos(point.x - seek, point.y) : SetCursorPos(point.x, point.y);
 
 		return 0;
-	}
-
-	if (m_wndMediaBrowser.HandleExternalMouseWheel(zDelta)) {
-		// Wheel over the drawer: scroll the tree, never touch volume.
-		return TRUE;
 	}
 
 	ScreenToClient(&point);
@@ -20986,6 +20986,7 @@ void CMainFrame::OnMeasureItem(int nIDCtl, LPMEASUREITEMSTRUCT lpMeasureItemStru
 
 void CMainFrame::ResetMenu()
 {
+	m_wndMediaBrowser.OnSettingsChanged();
 	// DarkTheme <-> WhiteTheme
 
 	m_openCDsMenu.DestroyMenu();
