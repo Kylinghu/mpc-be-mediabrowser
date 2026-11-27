@@ -117,11 +117,20 @@ def move_cursor(x, y):
 
 
 def wait_visible(hwnd, timeout=0.9):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    last = None
+    stable_since = None
+    while time.monotonic() < end:
         if user32.IsWindowVisible(hwnd):
-            return True
-        time.sleep(0.03)
+            rc = rect_of(hwnd)
+            geometry = (rc.left, rc.top, rc.right, rc.bottom)
+            if geometry != last:
+                last, stable_since = geometry, time.monotonic()
+            elif time.monotonic() - stable_since >= 0.10:
+                return True
+        else:
+            last, stable_since = None, None
+        time.sleep(0.01)
     return False
 
 
@@ -171,15 +180,31 @@ def main():
     ini = os.path.join(exe_dir, "mpc-be64.ini")
     assert os.path.isfile(exe), exe
 
-    with open(ini, "w", encoding="utf-8", newline="") as f:
-        f.write(SMOKE_INI)
-
-    proc = subprocess.Popen([exe], cwd=exe_dir)
+    original_ini = None
+    if os.path.isfile(ini):
+        with open(ini, "rb") as f:
+            original_ini = f.read()
+    proc = None
     try:
+        with open(ini, "w", encoding="utf-8", newline="") as f:
+            f.write(SMOKE_INI)
+        proc = subprocess.Popen([exe], cwd=exe_dir)
         run_checks(proc)
     finally:
-        time.sleep(1)
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/F"], capture_output=True)
+        if proc is not None and proc.poll() is None:
+            main_hwnd = get_main_frame(proc.pid)
+            if main_hwnd:
+                user32.PostMessageW(main_hwnd, WM_CLOSE, 0, 0)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        if original_ini is not None:
+            with open(ini, "wb") as f:
+                f.write(original_ini)
+        elif os.path.isfile(ini):
+            os.remove(ini)
 
     failed = [r for r in results if not r[1]]
     print("\n%d checks, %d failed" % (len(results), len(failed)))
@@ -224,7 +249,7 @@ def run_checks(proc):
     move_cursor(band_x, band_y)
     t0 = time.time()
     shown = wait_visible(dw, 0.8)
-    check("edge trigger shows drawer", shown, "latency=%.0fms" % ((time.time() - t0) * 1000))
+    check("edge trigger shows drawer", shown, "settled=%.0fms" % ((time.time() - t0) * 1000))
 
     # 2. stays visible over the tree (child window)
     drc = rect_of(dw)
@@ -254,7 +279,7 @@ def run_checks(proc):
     drc = rect_of(dw)
     right_before, w_before = drc.right, drc.right - drc.left
     mid_y = (drc.top + drc.bottom) // 2
-    move_cursor(drc.left + 2, drc.top + 10)
+    move_cursor(drc.left + 2, mid_y)
     time.sleep(0.15)
     user32.mouse_event(LEFTDOWN, 0, 0, 0, 0)
     for step in range(12):
@@ -303,19 +328,10 @@ def run_checks(proc):
         print("  tree visible rows: %d (first=%s)" % (n_vis, hex(h_first := user32.SendMessageW(tree, TVM_GETNEXTITEM, 5, 0))))
 
         before = first_visible()
-        drc = wt.RECT(); user32.GetWindowRect(dw, ctypes.byref(drc))
-        shot = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            os.path.join(r"_bin/mpc-be_x64", "capture.ps1"), str(drc.left), str(drc.top),
-            str(drc.right-drc.left), str(drc.bottom-drc.top), os.path.join(r'_bin/mpc-be_x64', 'wheel_before.png')],
-            capture_output=True)
         for _ in range(3):
             user32.mouse_event(WHEEL, 0, 0, -120, 0)
             time.sleep(0.1)
         after = first_visible()
-        subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            os.path.join(r"_bin/mpc-be_x64", "capture.ps1"), str(drc.left), str(drc.top),
-            str(drc.right-drc.left), str(drc.bottom-drc.top), os.path.join(r'_bin/mpc-be_x64', 'wheel_after.png')],
-            capture_output=True)
         check("wheel scrolls tree", after != before,
               "first-visible item handle %s -> %s" % (hex(before), hex(after)))
     check("drawer stays visible after wheel", user32.IsWindowVisible(dw))
