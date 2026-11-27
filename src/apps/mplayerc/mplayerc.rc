@@ -3566,6 +3566,7 @@ BEGIN
     IDS_AG_NEXT_AR_PRESET   "Next AR Preset"
     IDS_AG_MEDIABROWSER_ENABLE "Toggle Media Browser Feature"
     IDS_AG_MEDIABROWSER_TOGGLE "Show/Hide Media Browser"
+    IDS_MEDIABROWSER_TITLE    "Media Browser"
     IDS_AG_VIDFRM_STRETCH   "VidFrm Stretch"
     IDS_AG_VIDFRM_INSIDE    "VidFrm Inside"
     IDS_AG_VIDFRM_OUTSIDE   "VidFrm Outside"
