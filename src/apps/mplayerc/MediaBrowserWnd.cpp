@@ -510,7 +510,9 @@ void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 	MbTrace(L"HideDrawer suppress=%d restoreFocus=%d state=%d", (int)bSuppressAutoShow, (int)restoreFocus, (int)m_state);
 	StopMotion();
 	DisarmTimers();
-	if (bSuppressAutoShow && !m_bSuppressAutoShowUntilLeave) {
+	if (bSuppressAutoShow) {
+		// Record the cursor at the final hide as well as at the close request:
+		// the pointer may have moved during the closing transition.
 		m_bSuppressAutoShowUntilLeave = true;
 		GetCursorPos(&m_closePointer);
 	}
@@ -636,9 +638,12 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 	const bool overDrawer = IsCursorOverDrawer() || (m_motionActive && m_motionOpening && PointerInOpenRect());
 
 	if (m_bSuppressAutoShowUntilLeave) {
-		if (m_manualClosing || inBand || cursor == m_closePointer) {
+		if (m_manualClosing || cursor == m_closePointer
+				|| (inBand && IsInTriggerBand(m_closePointer))) {
 			return;
 		}
+		// If the drawer closed with the cursor already outside the band,
+		// a genuine move directly into it is a new entry, not a phantom move.
 		m_bSuppressAutoShowUntilLeave = false;
 	}
 	if (!IsDrawerVisible() && ::GetCapture()) {
