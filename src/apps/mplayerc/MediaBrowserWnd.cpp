@@ -335,8 +335,12 @@ void CMediaBrowserWnd::FinishMotion()
 	m_motionPhase = 1.0;
 	if (m_state != MBS_PENDING_HIDE) m_state = MBS_VISIBLE;
 	const CRect target = OpenRect();
-	SetWindowPos(nullptr, target.left, target.top, target.Width(), target.Height(),
-		SWP_NOZORDER | SWP_NOACTIVATE);
+	CRect current;
+	GetWindowRect(&current);
+	if (current != target) {
+		SetWindowPos(nullptr, target.left, target.top, target.Width(), target.Height(),
+			SWP_NOZORDER | SWP_NOACTIVATE);
+	}
 	::SetWindowRgn(m_hWnd, nullptr, TRUE);
 	if (!IsWindowVisible()) ShowWindow(SW_SHOWNOACTIVATE);
 	TrackCurrentPointer();
@@ -370,7 +374,6 @@ void CMediaBrowserWnd::StartMotion(bool opening)
 	DisarmTimers();
 	m_motionOpening = opening;
 	m_motionActive = true;
-	m_motionTime = std::chrono::steady_clock::now();
 	m_state = opening ? MBS_VISIBLE : MBS_CLOSING;
 
 	BOOL animate = TRUE;
@@ -380,6 +383,7 @@ void CMediaBrowserWnd::StartMotion(bool opening)
 		return;
 	}
 	if (opening && !IsWindowVisible()) ShowWindow(SW_SHOWNOACTIVATE);
+	m_motionTime = std::chrono::steady_clock::now();
 	if (!SetTimer(TIMER_MOTION, MOTION_TICK_MS, nullptr)) FinishMotion();
 }
 
@@ -388,6 +392,10 @@ void CMediaBrowserWnd::TickMotion()
 	if (!m_motionActive) return;
 	if (!m_pMainFrame->CanShowMediaBrowser()) {
 		ForceHide();
+		return;
+	}
+	if (!m_motionOpening && !m_manualClosing && (IsCursorOverDrawer() || IsAutoHideFrozen())) {
+		StartMotion(true);
 		return;
 	}
 	const auto now = std::chrono::steady_clock::now();
@@ -446,6 +454,11 @@ void CMediaBrowserWnd::StartOneShotTimer(const UINT_PTR timerId, const DWORD del
 	m_timerDeadline = GetTickCount64() + delayMs;
 	const UINT_PTR ok = SetTimer(timerId, delayMs, nullptr);
 	MbTrace(L"StartOneShotTimer id=%u delay=%u ret=%u", (unsigned)timerId, (unsigned)delayMs, (unsigned)ok);
+	if (!ok) {
+		m_timerDeadline = 0;
+		if (timerId == TIMER_SHOW) m_state = MBS_HIDDEN;
+		else if (timerId == TIMER_HIDE) m_state = MBS_VISIBLE;
+	}
 }
 
 bool CMediaBrowserWnd::TimerExpired(const UINT_PTR /*timerId*/) const
@@ -597,6 +610,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 
 void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 {
+	UNREFERENCED_PARAMETER(ptScreen);
 	if (!::IsWindow(m_hWnd)) {
 		return;
 	}
@@ -831,7 +845,10 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 	if (msg == WM_MOUSEWHEEL) {
 		// Consume the wheel so nothing propagates to the host volume logic;
 		// the native tree proc performs the scrolling itself.
+		const bool wasRouting = drawer->m_bRoutingWheel;
+		drawer->m_bRoutingWheel = true;
 		const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+		drawer->m_bRoutingWheel = wasRouting;
 		MbTrace(L"tree wheel: delta=%d -> %d", (short)HIWORD(wp), (int)result);
 		return 0;
 	}
