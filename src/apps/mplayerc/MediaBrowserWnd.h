@@ -63,7 +63,7 @@ private:
 	bool m_bInteractionLocked = false;           // width drag or other capture-driven interaction
 	bool m_bSuppressAutoShowUntilLeave = false;  // after user close: no auto show before leaving the trigger band
 	bool m_bOpenedByShortcut = false;            // shortcut-opened: no auto-hide before first mouse entry
-	bool m_bTrackingMouseLeave = false;
+	bool m_bRoutingWheel = false;
 	bool m_bDraggingWidth = false;
 
 	int m_savedWidthDIP = 340;                   // user's preferred width, persisted
@@ -77,7 +77,6 @@ private:
 	CRect r_Close = { 0, 0, 0, 0 };
 
 	int CalcDisplayWidth() const;                // unified width clamp (pixels)
-	int CalcDisplayWidthDIP() const;             // same clamp expressed in DIP for persistence
 	void CalcTopBarRects();
 	void LayoutChildren();
 
@@ -92,11 +91,19 @@ private:
 
 	void RequestShow();
 	void RequestHide();
-	void HideDrawer(bool bSuppressAutoShow = false);
+	void HideDrawer(bool bSuppressAutoShow = false, bool restoreFocus = true);
 	void UpdatePosition();
 
 	void ScaleFonts();
 	void ApplyTheme();
+	void ResetInteraction();
+	void EndWidthDrag(bool saveWidth);
+	void OnPointerEntered();
+	void RecheckAutoHide();
+	void TrackPointer(HWND hwnd, bool nonClient = false);
+	void TrackCurrentPointer();
+	void ScrollTree(UINT nFlags, short delta, CPoint pt);
+	static LRESULT CALLBACK TreeSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data);
 
 public:
 	CMediaBrowserWnd(CMainFrame* pMainFrame);
@@ -105,14 +112,14 @@ public:
 	BOOL Create(CWnd* pOwnerWnd);
 
 	// host (CMainFrame) integration points
-	bool IsDrawerVisible() const { return m_state == MBS_VISIBLE || m_state == MBS_PENDING_HIDE; }
+	bool IsDrawerVisible() const { return ::IsWindow(m_hWnd) && IsWindowVisible(); }
 	void OnHostMouseMove(const CPoint& ptScreen);
 	void OnHostClick();
 	void ShowByShortcut();
 	void ToggleByUser();
 	void CloseByUser();
 	void ForceHide();
-	bool HandleExternalMouseWheel(const short zDelta);
+	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
 
 	// settings changed (width / theme / DPI / enable)
