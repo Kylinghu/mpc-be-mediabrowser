@@ -20,6 +20,8 @@
 
 #pragma once
 
+#include <chrono>
+
 class CMainFrame;
 
 // CMediaBrowserWnd
@@ -35,8 +37,9 @@ class CMediaBrowserWnd : public CWnd
 
 private:
 	enum : UINT_PTR {
-		TIMER_SHOW = 1,    // one-shot: confirm the edge trigger after 150 ms
-		TIMER_HIDE = 2,    // one-shot: delayed hide after 400 ms outside
+		TIMER_SHOW = 1,
+		TIMER_HIDE = 2,
+		TIMER_MOTION = 3,  // armed only during a transition
 	};
 
 	enum BrowserState {
@@ -44,10 +47,14 @@ private:
 		MBS_PENDING_SHOW,
 		MBS_VISIBLE,
 		MBS_PENDING_HIDE,
+		MBS_CLOSING,
 	};
 
-	static constexpr DWORD SHOW_DELAY_MS = 150;
-	static constexpr DWORD HIDE_DELAY_MS = 400;
+	static constexpr DWORD SHOW_DELAY_MS = 40;
+	static constexpr DWORD HIDE_DELAY_MS = 70;
+	static constexpr UINT MOTION_TICK_MS = 10;
+	static constexpr double OPEN_MS = 180.0;
+	static constexpr double CLOSE_MS = 150.0;
 	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
 	static constexpr int    HEADER_DIP = 32;     // top bar height
@@ -65,7 +72,14 @@ private:
 	bool m_bOpenedByShortcut = false;            // shortcut-opened: no auto-hide before first mouse entry
 	bool m_bRoutingWheel = false;
 	bool m_bDraggingWidth = false;
-	CPoint m_lastHostMouseMovePt{ -1, -1 };          // phantom WM_MOUSEMOVE suppression
+	CPoint m_closePointer{ -1, -1 }; // actual cursor at explicit close
+	bool m_manualClosing = false;
+	bool m_motionActive = false;
+	bool m_motionOpening = false;
+	double m_motionPhase = 0.0;
+	std::chrono::steady_clock::time_point m_motionTime{};
+	int m_revealPx = -1;
+	CRect m_motionRect{ 0, 0, 0, 0 };
 
 
 	int m_savedWidthDIP = 340;                   // user's preferred width, persisted
@@ -95,6 +109,13 @@ private:
 	void RequestHide();
 	void HideDrawer(bool bSuppressAutoShow = false, bool restoreFocus = true);
 	void UpdatePosition();
+	CRect OpenRect() const;
+	bool PointerInOpenRect() const;
+	void StartMotion(bool opening);
+	void TickMotion();
+	bool ApplyMotionFrame();
+	void StopMotion();
+	void FinishMotion();
 
 	void ScaleFonts();
 	void ApplyTheme();
