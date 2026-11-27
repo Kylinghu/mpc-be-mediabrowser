@@ -33,6 +33,9 @@ class SCROLLINFO(ctypes.Structure):
 GW_OWNER = 4
 WM_CLOSE = 0x0010
 WM_KEYDOWN = 0x0100
+WM_MOUSEWHEEL = 0x020A
+TBM_GETPOS = 0x0400
+IDC_VOLUME_SLIDER = 10341  # CVolumeCtrl::Create uses IDC_SLIDER1
 WM_COMMAND = 0x0111
 WM_SYSCOMMAND = 0x0112
 SC_MINIMIZE = 0xF020
@@ -47,7 +50,8 @@ TVM_GETNEXTITEM = 0x110A
 ID_TOGGLE = 1205      # ID_VIEW_MEDIABROWSER_TOGGLE
 ID_ENABLE = 1204      # ID_VIEW_MEDIABROWSER_ENABLE
 
-SMOKE_INI = "[Settings]\r\nMediaBrowserEnabled=1\r\nMediaBrowserWidthDIP=340\r\n"
+SMOKE_INI = ("[Settings]\r\nMediaBrowserEnabled=1\r\nMediaBrowserWidthDIP=340\r\n"
+             "[Audio]\r\nVolume=50\r\n")
 
 results = []
 
@@ -135,11 +139,11 @@ def wait_visible(hwnd, timeout=0.9):
 
 
 def wait_hidden(hwnd, timeout=1.2):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if not user32.IsWindowVisible(hwnd):
             return True
-        time.sleep(0.03)
+        time.sleep(0.01)
     return False
 
 
@@ -173,12 +177,47 @@ def find_tree(drawer_hwnd):
     return tree[0] if tree else None
 
 
+def find_volume_slider(main_hwnd):
+    """Read MPC-BE's native CVolumeCtrl (CSliderCtrl), not the tree position."""
+    matches = []
+
+    def cb(hwnd, _):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, buf, 64)
+        if (buf.value.lower() == "msctls_trackbar32"
+                and user32.GetDlgCtrlID(hwnd) == IDC_VOLUME_SLIDER):
+            matches.append(hwnd)
+        return True
+
+    enum_children(main_hwnd, cb)
+    return matches[0] if len(matches) == 1 else None
+
+
+def volume_position(hwnd):
+    return int(user32.SendMessageW(hwnd, TBM_GETPOS, 0, 0))
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     exe_dir = os.path.abspath(os.path.join(here, "..", "..", "_bin", "mpc-be_x64"))
     exe = os.path.join(exe_dir, "mpc-be64.exe")
     ini = os.path.join(exe_dir, "mpc-be64.ini")
     assert os.path.isfile(exe), exe
+
+    # Do not overwrite a live player's portable settings or send commands to
+    # an existing single-instance process. Run this smoke check with MPC-BE closed.
+    running = []
+
+    def existing_player(hwnd, _):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, buf, 64)
+        if buf.value == "MPC-BE":
+            running.append(hwnd)
+        return True
+
+    enum_windows(existing_player)
+    if running:
+        raise RuntimeError("Close running MPC-BE instances before the smoke check")
 
     original_ini = None
     if os.path.isfile(ini):
@@ -191,20 +230,22 @@ def main():
         proc = subprocess.Popen([exe], cwd=exe_dir)
         run_checks(proc)
     finally:
-        if proc is not None and proc.poll() is None:
-            main_hwnd = get_main_frame(proc.pid)
-            if main_hwnd:
-                user32.PostMessageW(main_hwnd, WM_CLOSE, 0, 0)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-        if original_ini is not None:
-            with open(ini, "wb") as f:
-                f.write(original_ini)
-        elif os.path.isfile(ini):
-            os.remove(ini)
+        try:
+            if proc is not None and proc.poll() is None:
+                main_hwnd = get_main_frame(proc.pid)
+                if main_hwnd:
+                    user32.PostMessageW(main_hwnd, WM_CLOSE, 0, 0)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        finally:
+            if original_ini is not None:
+                with open(ini, "wb") as f:
+                    f.write(original_ini)
+            elif os.path.isfile(ini):
+                os.remove(ini)
 
     failed = [r for r in results if not r[1]]
     print("\n%d checks, %d failed" % (len(results), len(failed)))
@@ -246,8 +287,8 @@ def run_checks(proc):
     # 1. edge trigger
     move_cursor(center_x, band_y)
     time.sleep(0.5)
-    move_cursor(band_x, band_y)
     t0 = time.monotonic()
+    move_cursor(band_x, band_y)
     while not user32.IsWindowVisible(dw) and time.monotonic() - t0 < 0.6:
         time.sleep(0.005)
     onset = (time.monotonic() - t0) * 1000
@@ -255,6 +296,8 @@ def run_checks(proc):
     settled = (time.monotonic() - t0) * 1000
     check("edge trigger shows drawer", shown, "onset=%.0fms, settled=%.0fms (includes 100ms stability wait)" % (onset, settled))
     check("edge trigger responds promptly", shown and onset <= 150, "onset=%.0fms" % onset)
+    check("opening transition settles promptly", shown and settled <= 500,
+          "includes 100ms stability observation: %.0fms" % settled)
 
     # 2. stays visible over the tree (child window)
     drc = rect_of(dw)
@@ -265,9 +308,21 @@ def run_checks(proc):
     # 3. auto hide after leaving
     t0 = time.monotonic()
     move_cursor(center_x, band_y)
-    hidden = wait_hidden(dw, 0.8)
+    initial_left = drc.left
+    deadline = t0 + 0.8
+    close_onset = None
+    while time.monotonic() < deadline:
+        visible = user32.IsWindowVisible(dw)
+        if close_onset is None and (not visible or rect_of(dw).left != initial_left):
+            close_onset = (time.monotonic() - t0) * 1000
+        if not visible:
+            break
+        time.sleep(0.005)
+    hidden = not user32.IsWindowVisible(dw)
     hide_ms = (time.monotonic() - t0) * 1000
     check("auto hides after leaving", hidden, "elapsed=%.0fms" % hide_ms)
+    check("auto-hide starts promptly", close_onset is not None and close_onset <= 180,
+          "onset=%s" % ("not observed" if close_onset is None else "%.0fms" % close_onset))
     check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
 
     # 4. Esc close + re-trigger suppression
@@ -283,6 +338,18 @@ def run_checks(proc):
     time.sleep(0.15)
     move_cursor(band_x, band_y)
     check("re-shows after leaving band", wait_visible(dw, 0.8))
+
+    # Close with the pointer inside the drawer but outside the 8-DIP band.
+    # A stationary cursor must not reopen it; the next direct edge entry must.
+    drc = rect_of(dw)
+    move_cursor((drc.left + drc.right) // 2, band_y)
+    time.sleep(0.1)
+    user32.PostMessageW(main_hwnd, WM_KEYDOWN, VK_ESCAPE, 0)
+    check("Esc closes outside trigger band", wait_hidden(dw, 0.8))
+    time.sleep(0.15)
+    check("stationary pointer after close stays hidden", not user32.IsWindowVisible(dw))
+    move_cursor(band_x, band_y)
+    check("direct edge entry after outside-band close", wait_visible(dw, 0.8))
 
     # 5. width drag, right edge anchored
     drc = rect_of(dw)
@@ -336,6 +403,13 @@ def run_checks(proc):
             h_row = user32.SendMessageW(tree, TVM_GETNEXTITEM, 6, h_row)  # TVGN_NEXTVISIBLE
         print("  tree visible rows: %d (first=%s)" % (n_vis, hex(h_first := user32.SendMessageW(tree, TVM_GETNEXTITEM, 5, 0))))
 
+        slider = find_volume_slider(main_hwnd)
+        check("native player volume slider found", slider is not None)
+        volume_before = volume_position(slider) if slider else None
+        # A midpoint ensures an accidental volume increase OR decrease is observable.
+        check("volume baseline is not saturated", volume_before is not None and 0 < volume_before < 100,
+              "volume=%s" % volume_before)
+
         before = first_visible()
         for _ in range(3):
             user32.mouse_event(WHEEL, 0, 0, -120, 0)
@@ -343,6 +417,25 @@ def run_checks(proc):
         after = first_visible()
         check("wheel scrolls tree", after != before,
               "first-visible item handle %s -> %s" % (hex(before), hex(after)))
+        volume_after = volume_position(slider) if slider else None
+        check("physical wheel does not change player volume",
+              slider is not None and volume_before == volume_after,
+              "%s -> %s" % (volume_before, volume_after))
+
+        # Also exercise the fallback route when Windows sends the wheel to the
+        # main frame rather than the non-activated drawer.
+        drc = rect_of(dw)
+        x, y = (drc.left + drc.right) // 2, (drc.top + drc.bottom) // 2
+        move_cursor(x, y)
+        before = first_visible()
+        wheel_lparam = (x & 0xffff) | ((y & 0xffff) << 16)
+        user32.SendMessageW(main_hwnd, WM_MOUSEWHEEL, (120 & 0xffff) << 16, wheel_lparam)
+        time.sleep(0.15)
+        check("host-routed wheel scrolls tree", first_visible() != before)
+        volume_after = volume_position(slider) if slider else None
+        check("host-routed wheel does not change player volume",
+              slider is not None and volume_before == volume_after,
+              "%s -> %s" % (volume_before, volume_after))
     check("drawer stays visible after wheel", user32.IsWindowVisible(dw))
 
     # 7. shortcut-open stays open; toggle closes
