@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "Misc.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserPath.h"
 #include <Shlwapi.h>
@@ -269,6 +270,7 @@ void CMediaBrowserWnd::TryPlayResult(const CMediaBrowserModel::Result& result)
 
 void CMediaBrowserWnd::PlayNode(HTREEITEM item, PlayMode mode)
 {
+	if (mode != PlayMode::Next && mode != PlayMode::Append) m_followSuspended = false;
 	const auto it = m_nodes.find(item);
 	if (it == m_nodes.end()) return;
 	m_playIntent.reset();

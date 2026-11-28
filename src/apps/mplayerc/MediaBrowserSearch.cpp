@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "Misc.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserPath.h"
 #include <Shlwapi.h>

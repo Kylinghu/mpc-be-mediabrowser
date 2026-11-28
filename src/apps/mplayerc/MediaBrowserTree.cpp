@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "Misc.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserPath.h"
 #include <Shlwapi.h>
@@ -384,6 +385,18 @@ void CMediaBrowserWnd::RefreshTree(bool all, bool force)
 	for (const auto folder : folders) QueueScan(folder, !force);
 }
 
+void CMediaBrowserWnd::OnDropFiles(HDROP drop)
+{
+	struct Guard { HDROP drop; ~Guard() { ::DragFinish(drop); } } guard{drop};
+	if (m_fileOperationActive) return;
+	const UINT count = ::DragQueryFileW(drop, UINT_MAX, nullptr, 0);
+	for (UINT i = 0; i < count; ++i) {
+		const CStringW path = GetDragQueryFileName(drop, i);
+		const DWORD attributes = ::GetFileAttributesW(MediaBrowserPath::Extended(path));
+		if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) AddRootFolder(path);
+	}
+}
+
 void CMediaBrowserWnd::AddRootFolder(const CStringW& path)
 {
 	const auto p = MediaBrowserPath::Normalize(path);
@@ -528,12 +541,14 @@ LRESULT CMediaBrowserWnd::OnRenameReady(WPARAM, LPARAM)
 void CMediaBrowserWnd::OnPlaybackChanged(const CStringW& path)
 {
 	if (!::IsWindow(m_hWnd)) return;
+	const std::weak_ptr<int> session = m_windowSession;
 	m_host->OnPlaybackChanged(path);
+	if (session.expired()) return;
 	const CStringW current = MediaBrowserPath::Normalize(path);
 	if (current.CompareNoCase(m_currentPath) == 0) return;
 	m_currentPath = current;
 	m_highlightDirty = true;
-	m_locatePending = AfxGetAppSettings().bMediaBrowserFollowPlayback && !current.IsEmpty();
+	m_locatePending = AfxGetAppSettings().bMediaBrowserFollowPlayback && !m_followSuspended && !current.IsEmpty();
 	m_locateRetried.clear();
 	if (IsDrawerVisible() && !m_motionActive && !m_menuActive && !m_labelEditing && !m_fileOperationActive) {
 		UpdateHighlight();
@@ -562,6 +577,7 @@ void CMediaBrowserWnd::LocateCurrent()
 {
 	if (m_filterActive) m_search.SetWindowTextW(L"");
 	CancelRestore();
+	m_followSuspended = false;
 	m_locatePending = !m_currentPath.IsEmpty();
 	m_locateRetried.clear();
 	ContinueLocate();

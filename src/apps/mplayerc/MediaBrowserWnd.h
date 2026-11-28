@@ -170,6 +170,7 @@ private:
 	bool m_highlightDirty = false;
 	std::set<HTREEITEM> m_highlighted;
 	bool m_locatePending = false;
+	bool m_followSuspended = false;
 	CStringW m_currentPath;
 	std::set<uint64_t> m_locateRetried;
 	std::unique_ptr<PlayIntent> m_playIntent;
@@ -307,6 +308,7 @@ protected:
 	afx_msg BOOL OnEraseBkgnd(CDC* pDC);
 	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
 	afx_msg void OnMouseLeave();
+	afx_msg void OnDropFiles(HDROP drop);
 	afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
 	afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
 	afx_msg void OnCaptureChanged(CWnd* pWndLostCapture);

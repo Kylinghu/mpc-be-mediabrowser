@@ -19,8 +19,10 @@
  */
 
 #include "stdafx.h"
+#include "Misc.h"
 #include <cmath>
 #include "MediaBrowserWnd.h"
+#include "MediaBrowserPath.h"
 #include "MediaBrowserFileOps.h"
 
 #include <commctrl.h>
@@ -80,6 +82,7 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_WM_MOUSEACTIVATE()
 	ON_WM_SIZE()
 	ON_WM_MOUSEWHEEL()
+	ON_WM_DROPFILES()
 	ON_NOTIFY(TVN_ITEMEXPANDING, 1, OnTreeItemExpanding)
 	ON_NOTIFY(TVN_ITEMEXPANDED, 1, OnTreeItemExpanded)
 	ON_NOTIFY(NM_DBLCLK, 1, OnTreeDblclk)
@@ -137,6 +140,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 		CRect(0, 0, 0, 0), this, 1)) {
 		return -1;
 	}
+	DragAcceptFiles(TRUE);
 	m_tree.SetFont(&m_font);
 	m_tree.SetItemHeight(m_host->ScaleY(24));
 	TreeView_SetExtendedStyle(m_tree.m_hWnd, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
@@ -160,7 +164,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_firstOpen = true;
 	m_openSession = false;
 	m_currentPath.Empty();
-	if (m_host->IsMediaLoaded()) m_currentPath = m_host->GetCurrentMediaPath();
+	if (m_host->IsMediaLoaded()) m_currentPath = MediaBrowserPath::Normalize(m_host->GetCurrentMediaPath());
 	m_locatePending = AfxGetAppSettings().bMediaBrowserFollowPlayback && !m_currentPath.IsEmpty();
 	m_highlightDirty = true;
 	PopulateTree();
@@ -927,6 +931,7 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 	}
 	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) {
 		drawer->m_locatePending = false;
+		drawer->m_followSuspended = true;
 		drawer->CancelRestore();
 	}
 	if (msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) {
@@ -1045,12 +1050,12 @@ BOOL CMediaBrowserWnd::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 
 void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 {
-	if (m_fileOperationActive) return;
 	if (m_manualClosing) return;
 	if (r_Close.PtInRect(point)) {
 		CloseByUser();
 		return;
 	}
+	if (m_fileOperationActive) return;
 	if (r_Add.PtInRect(point)) { BrowseForRoot(); return; }
 	if (r_Refresh.PtInRect(point)) { RefreshTree(true); return; }
 	if (r_Locate.PtInRect(point)) { LocateCurrent(); return; }
