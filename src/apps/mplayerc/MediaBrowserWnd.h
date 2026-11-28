@@ -143,6 +143,8 @@ private:
 	std::unique_ptr<PlayIntent> m_playIntent;
 
 	// top bar layout (client coordinates)
+	int m_hoverButton = 0;
+	void UpdateButtonHover(CPoint point);
 	CRect r_Add = { 0, 0, 0, 0 };
 	CRect r_Refresh = { 0, 0, 0, 0 };
 	CRect r_Pin = { 0, 0, 0, 0 };
@@ -263,6 +265,7 @@ protected:
 	afx_msg LRESULT OnScanReady(WPARAM, LPARAM);
 	afx_msg LRESULT OnRenameReady(WPARAM, LPARAM);
 	afx_msg void OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);
