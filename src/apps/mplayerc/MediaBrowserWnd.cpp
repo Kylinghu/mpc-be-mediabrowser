@@ -1,4 +1,4 @@
-/*
+﻿/*
  * (C) 2026 see Authors.txt
  *
  * This file is part of MPC-BE.
@@ -154,6 +154,7 @@ void CMediaBrowserWnd::OnDestroy()
 	m_playIntent.reset();
 	m_nodes.clear();
 	m_nodeItems.clear();
+	m_highlighted.clear();
 	m_locateRetried.clear();
 	m_hint = nullptr;
 	m_labelEditing = false;
@@ -226,6 +227,7 @@ HTREEITEM CMediaBrowserWnd::InsertNode(const CStringW& name, const CStringW& pat
 		SetStatus(item, L"展开以加载");
 	} else if (!m_currentPath.IsEmpty() && path.CompareNoCase(m_currentPath) == 0) {
 		m_tree.SetItemState(item, TVIS_BOLD, TVIS_BOLD);
+		m_highlighted.insert(item);
 	}
 	return item;
 }
@@ -290,7 +292,12 @@ void CMediaBrowserWnd::QueueScan(HTREEITEM item)
 LRESULT CMediaBrowserWnd::OnScanReady(WPARAM, LPARAM)
 {
 	for (auto& result : m_model.TakeResults()) {
-		if (ItemById(result.node)) m_scanResults.push_back(std::move(result));
+		const auto item = ItemById(result.node);
+		const auto it = m_nodes.find(item);
+		if (it != m_nodes.end() && it->second.serial == result.serial) {
+			TryPlayResult(result);
+			m_scanResults.push_back(std::move(result));
+		}
 	}
 	ScheduleTreeUpdate();
 	return 0;
@@ -432,6 +439,7 @@ void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
 		const auto id = it->second.id;
 		m_model.Cancel(id);
 		m_nodeItems.erase(id);
+		m_highlighted.erase(notification->itemOld.hItem);
 		m_nodes.erase(it);
 		if (m_playIntent && m_playIntent->parent == id) m_playIntent.reset();
 	}
@@ -586,14 +594,15 @@ void CMediaBrowserWnd::OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult)
 		CStringW name = notification->item.pszText;
 		name.Trim();
 		auto& s = AfxGetAppSettings();
-		for (auto& root : s.mediaBrowserRoots) if (root.first.CompareNoCase(it->second.path) == 0) {
-			root.second = name;
-			m_tree.SetItemText(notification->item.hItem, RootLabel(root.first, name));
+		for (auto& root : s.mediaBrowserRoots) if (!name.IsEmpty() && root.first.CompareNoCase(it->second.path) == 0) {
+			root.second = notification->item.pszText;
+			*pResult = TRUE; // let the native edit control commit the label
 			s.SaveMediaBrowserRoots();
 			break;
 		}
 	}
 	m_labelEditing = false;
+	if (m_highlightDirty && !m_motionActive && IsDrawerVisible()) UpdateHighlight();
 	ScheduleTreeUpdate();
 	RecheckAutoHide();
 }
@@ -616,7 +625,34 @@ void CMediaBrowserWnd::ExecuteFolderPlay(HTREEITEM folder, PlayMode mode, const 
 		if (it->second.path.CompareNoCase(selected) == 0) include = true;
 		if (include) files.push_back(it->second.path);
 	}
+	if (mode == PlayMode::Siblings && std::none_of(files.begin(), files.end(), [&](const auto& path) {
+		return path.CompareNoCase(selected) == 0;
+	})) return;
 	QueuePlayback(files, mode, mode == PlayMode::Siblings ? selected : CStringW());
+}
+
+void CMediaBrowserWnd::TryPlayResult(const CMediaBrowserModel::Result& result)
+{
+	if (!m_playIntent || m_playIntent->parent != result.node) return;
+	const auto item = ItemById(result.node);
+	const auto it = m_nodes.find(item);
+	if (it == m_nodes.end() || it->second.serial != result.serial) return;
+	auto intent = std::move(m_playIntent);
+	if (result.error != ERROR_SUCCESS) return;
+	std::vector<CStringW> files;
+	bool include = intent->mode != PlayMode::FromHere;
+	bool foundSelected = false;
+	for (const auto& entry : result.entries) {
+		if (entry.folder) continue;
+		const auto path = JoinBrowserPath(it->second.path, entry.name.c_str());
+		if (path.CompareNoCase(intent->selected) == 0) {
+			include = true;
+			foundSelected = true;
+		}
+		if (include) files.push_back(path);
+	}
+	if (intent->mode == PlayMode::Siblings && !foundSelected) return;
+	QueuePlayback(files, intent->mode, intent->mode == PlayMode::Siblings ? intent->selected : CStringW());
 }
 
 void CMediaBrowserWnd::PlayNode(HTREEITEM item, PlayMode mode)
@@ -642,7 +678,15 @@ void CMediaBrowserWnd::PlayNode(HTREEITEM item, PlayMode mode)
 		m_playIntent->selected = video ? path : CStringW();
 		m_tree.Expand(folder, TVE_EXPAND);
 		QueueScan(folder);
-		if (parent->second.state == LoadState::Failed) m_playIntent.reset();
+		if (parent->second.state == LoadState::Failed) {
+			m_playIntent.reset();
+		} else if (m_apply && m_apply->result.node == parent->second.id) {
+			TryPlayResult(m_apply->result);
+		} else {
+			for (const auto& result : m_scanResults) {
+				if (result.node == parent->second.id) { TryPlayResult(result); break; }
+			}
+		}
 	}
 }
 
@@ -686,11 +730,17 @@ void CMediaBrowserWnd::OnPlaybackChanged(const CStringW& path)
 
 void CMediaBrowserWnd::UpdateHighlight()
 {
-	for (const auto& pair : m_nodes) {
-		if (pair.second.kind != NodeKind::Video) continue;
-		const bool active = !m_currentPath.IsEmpty() && pair.second.path.CompareNoCase(m_currentPath) == 0;
-		const bool bold = (m_tree.GetItemState(pair.first, TVIS_BOLD) & TVIS_BOLD) != 0;
-		if (active != bold) m_tree.SetItemState(pair.first, active ? TVIS_BOLD : 0, TVIS_BOLD);
+	for (const auto item : m_highlighted) {
+		if (m_nodes.count(item)) m_tree.SetItemState(item, 0, TVIS_BOLD);
+	}
+	m_highlighted.clear();
+	if (!m_currentPath.IsEmpty()) {
+		for (const auto& pair : m_nodes) {
+			if (pair.second.kind == NodeKind::Video && pair.second.path.CompareNoCase(m_currentPath) == 0) {
+				m_tree.SetItemState(pair.first, TVIS_BOLD, TVIS_BOLD);
+				m_highlighted.insert(pair.first);
+			}
+		}
 	}
 	m_highlightDirty = false;
 }
@@ -1510,6 +1560,9 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 	if (msg == WM_NCDESTROY) {
 		RemoveWindowSubclass(hwnd, TreeSubclassProc, id);
 		return DefSubclassProc(hwnd, msg, wp, lp);
+	}
+	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) {
+		drawer->m_locatePending = false;
 	}
 	if (msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) {
 		drawer->TrackPointer(hwnd, msg == WM_NCMOUSEMOVE);
