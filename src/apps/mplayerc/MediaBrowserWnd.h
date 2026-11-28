@@ -22,6 +22,8 @@
 
 #include <chrono>
 #include <map>
+#include <deque>
+#include "MediaBrowserModel.h"
 
 class CMainFrame;
 
@@ -41,6 +43,7 @@ private:
 		TIMER_SHOW = 1,
 		TIMER_HIDE = 2,
 		TIMER_MOTION = 3,  // armed only during a transition
+		TIMER_TREE_UPDATE = 4, // armed only while applying a result
 	};
 
 	enum BrowserState {
@@ -88,10 +91,54 @@ private:
 
 	CTreeCtrl m_tree;
 	CFont m_font;
-	CStringW m_rootFolder;                      // user-configured browse root (persisted)
-	std::map<HTREEITEM, CStringW> m_itemPaths;  // item -> full path ("" = expansion placeholder)
+	enum class NodeKind { Root, Folder, Video };
+	enum class LoadState { Unloaded, Loading, Loaded, Failed };
+	enum class PlayMode { Single, Siblings, FromHere, Folder, Next, Append };
+	struct Node {
+		uint64_t id = 0;
+		CStringW path;
+		NodeKind kind = NodeKind::Folder;
+		LoadState state = LoadState::Unloaded;
+		uint64_t serial = 0;
+		HTREEITEM status = nullptr;
+	};
+	struct ApplyJob {
+		CMediaBrowserModel::Result result;
+		HTREEITEM collect = nullptr;
+		HTREEITEM after = TVI_FIRST;
+		std::map<std::wstring, HTREEITEM> existing;
+		size_t index = 0;
+		bool collected = false;
+	};
+	struct PlayIntent {
+		uint64_t parent = 0;
+		PlayMode mode = PlayMode::Folder;
+		CStringW selected;
+	};
+
+	static constexpr UINT WM_SCAN_READY = WM_APP + 0x511;
+	CMediaBrowserModel m_model;
+	std::map<HTREEITEM, Node> m_nodes;
+	std::map<uint64_t, HTREEITEM> m_nodeItems;
+	std::deque<CMediaBrowserModel::Result> m_scanResults;
+	std::unique_ptr<ApplyJob> m_apply;
+	uint64_t m_nextNode = 0;
+	uint64_t m_nextSerial = 0;
+	HTREEITEM m_hint = nullptr;
+	bool m_treeUpdateArmed = false;
+	bool m_openSession = false;
+	bool m_firstOpen = true;
+	bool m_menuActive = false;
+	bool m_labelEditing = false;
+	bool m_highlightDirty = false;
+	bool m_locatePending = false;
+	CStringW m_currentPath;
+	std::set<uint64_t> m_locateRetried;
+	std::unique_ptr<PlayIntent> m_playIntent;
 
 	// top bar layout (client coordinates)
+	CRect r_Add = { 0, 0, 0, 0 };
+	CRect r_Refresh = { 0, 0, 0, 0 };
 	CRect r_Pin = { 0, 0, 0, 0 };
 	CRect r_Close = { 0, 0, 0, 0 };
 
@@ -120,13 +167,29 @@ private:
 	void StopMotion();
 	void FinishMotion();
 
-	// real directory tree
+	// File tree and explicit native playlist operations.
 	void PopulateTree();
-	void PopulateFolderChildren(HTREEITEM hFolder);
-	void SetRootFolder(const CStringW& path);
-	void RefreshTree();
-	void PlayTreeFile(const CStringW& path);
+	HTREEITEM InsertNode(const CStringW& name, const CStringW& path, NodeKind kind,
+		HTREEITEM parent, HTREEITEM after = TVI_LAST);
+	void SetStatus(HTREEITEM item, LPCWSTR text);
+	void QueueScan(HTREEITEM item);
+	void ScheduleTreeUpdate();
+	void StopTreeUpdate();
+	void ApplyTreeBatch();
+	void FinishDirectory(HTREEITEM item, bool success);
+	void OnDrawerOpened();
+	void RefreshTree(bool all = false);
+	void AddRootFolder(const CStringW& path);
 	void BrowseForRoot();
+	void RemoveRoot(HTREEITEM item);
+	void MoveRoot(HTREEITEM item, int delta);
+	void PlayNode(HTREEITEM item, PlayMode mode);
+	void ExecuteFolderPlay(HTREEITEM folder, PlayMode mode, const CStringW& selected);
+	void QueuePlayback(const std::vector<CStringW>& files, PlayMode mode, const CStringW& start);
+	void UpdateHighlight();
+	void LocateCurrent();
+	void ContinueLocate();
+	HTREEITEM ItemById(uint64_t id) const;
 
 	void ScaleFonts();
 	void ApplyTheme();
@@ -155,6 +218,7 @@ public:
 	void ForceHide();
 	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
+	void OnPlaybackChanged(const CStringW& path);
 
 	// settings changed (width / theme / DPI / enable)
 	void OnSettingsChanged();
@@ -181,5 +245,9 @@ protected:
 	afx_msg BOOL OnMouseWheel(UINT nFlags, short zDelta, CPoint pt);
 	afx_msg void OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeDblclk(NMHDR* pNMHDR, LRESULT* pResult);
-	afx_msg void OnDrawerContextMenu(CWnd* pWnd, CPoint point);
+	afx_msg LRESULT OnScanReady(WPARAM, LPARAM);
+	afx_msg void OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
+	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);
 };
