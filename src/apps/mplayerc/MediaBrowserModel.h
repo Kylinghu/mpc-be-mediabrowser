@@ -65,3 +65,21 @@ private:
 	static void Worker(std::shared_ptr<State> state, unsigned lane);
 	static Result Scan(const Request& request);
 };
+
+// A single notification thread monitors only a small viewport-driven set
+// of fixed-drive directories. No recursive scan or polling of the disk.
+class CMediaBrowserWatch
+{
+public:
+	using Directory = std::pair<uint64_t, std::wstring>;
+	~CMediaBrowserWatch();
+	void Start(HWND target, UINT message);
+	void Stop();
+	void SetDirectories(std::vector<Directory> directories);
+	std::set<uint64_t> TakeChanges();
+
+private:
+	struct State;
+	std::shared_ptr<State> m_state;
+	static void Watch(std::shared_ptr<State> state);
+};

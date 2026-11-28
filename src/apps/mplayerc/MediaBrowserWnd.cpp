@@ -82,6 +82,7 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_WM_SIZE()
 	ON_WM_MOUSEWHEEL()
 	ON_NOTIFY(TVN_ITEMEXPANDING, 1, OnTreeItemExpanding)
+	ON_NOTIFY(TVN_ITEMEXPANDED, 1, OnTreeItemExpanded)
 	ON_NOTIFY(NM_DBLCLK, 1, OnTreeDblclk)
 	ON_NOTIFY(TVN_DELETEITEM, 1, OnTreeDelete)
 	ON_NOTIFY(TVN_GETINFOTIP, 1, OnTreeInfoTip)
@@ -90,6 +91,7 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_MESSAGE(WM_SCAN_READY, OnScanReady)
 	ON_MESSAGE(WM_RENAME_READY, OnRenameReady)
 	ON_MESSAGE(WM_FILE_READY, OnFileReady)
+	ON_MESSAGE(WM_WATCH_READY, OnWatchReady)
 	ON_WM_CONTEXTMENU()
 END_MESSAGE_MAP()
 
@@ -154,6 +156,8 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_savedWidthDIP = std::clamp(s.iMediaBrowserWidthDIP, MIN_WIDTH_DIP, MAX_WIDTH_DIP);
 	m_model.Start(m_hWnd, WM_SCAN_READY);
 	m_fileWorker.Start(m_hWnd, WM_FILE_READY);
+	m_watch.Start(m_hWnd, WM_WATCH_READY);
+	LoadBrowseState();
 	m_firstOpen = true;
 	m_openSession = false;
 	m_currentPath.Empty();
@@ -171,6 +175,13 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 void CMediaBrowserWnd::OnDestroy()
 {
+	SaveBrowseState();
+	m_watch.Stop();
+	m_watchDirty.clear();
+	KillTimer(TIMER_WATCH_REFRESH);
+	m_historyPositions.clear();
+	m_historyTick = 0;
+	CancelRestore();
 	m_windowSession.reset();
 	m_fileOperationActive = false;
 	m_fileWorker.Stop();
@@ -385,7 +396,9 @@ void CMediaBrowserWnd::FinishDirectory(HTREEITEM item, bool success)
 		auto intent = std::move(m_playIntent);
 		if (success) ExecuteFolderPlay(item, intent->mode, intent->selected);
 	}
+	ContinueRestore();
 	if (m_locatePending) ContinueLocate();
+	UpdateWatch();
 }
 
 void CMediaBrowserWnd::ApplyTreeBatch()
@@ -483,6 +496,7 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 	if (first && m_nodes.count(first) && first != m_tree.GetFirstVisibleItem())
 		m_tree.Select(first, TVGN_FIRSTVISIBLE);
 	m_tree.SetRedraw(TRUE);
+	if (m_filterActive) m_tree.ShowWindow(SW_HIDE); // WM_SETREDRAW may restore WS_VISIBLE
 	m_tree.Invalidate(FALSE);
 
 	if (done) {
@@ -497,8 +511,19 @@ void CMediaBrowserWnd::OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	auto* tip = reinterpret_cast<NMTVGETINFOTIP*>(pNMHDR);
 	const auto it = m_nodes.find(tip->hItem);
-	if (it != m_nodes.end() && tip->pszText && tip->cchTextMax > 0)
-		wcsncpy_s(tip->pszText, tip->cchTextMax, it->second.path.GetString(), _TRUNCATE);
+	if (it != m_nodes.end() && tip->pszText && tip->cchTextMax > 0) {
+		CStringW info = it->second.path;
+		CStringW key = it->second.path;
+		key.MakeLower();
+		const auto history = m_historyPositions.find(key.GetString());
+		if (history != m_historyPositions.end()) {
+			const auto seconds = history->second / 10000000;
+			CStringW position;
+			position.Format(L"\n上次播放位置：%lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60);
+			info += position;
+		}
+		wcsncpy_s(tip->pszText, tip->cchTextMax, info.GetString(), _TRUNCATE);
+	}
 	*pResult = 0;
 }
 
@@ -510,6 +535,7 @@ void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
 		const auto id = it->second.id;
 		if (it->second.state == LoadState::Loading) m_model.Cancel(id);
 		m_nodeItems.erase(id);
+		m_watchDirty.erase(id);
 		m_highlighted.erase(notification->itemOld.hItem);
 		if (m_filterActive && it->second.kind == NodeKind::Video) m_searchDirty = true;
 		m_nodes.erase(it);
@@ -528,6 +554,12 @@ void CMediaBrowserWnd::OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
 	}
 }
 
+void CMediaBrowserWnd::OnTreeItemExpanded(NMHDR*, LRESULT* result)
+{
+	*result = 0;
+	UpdateWatch();
+}
+
 void CMediaBrowserWnd::OnDrawerOpened()
 {
 	if (m_fileOperationActive) return;
@@ -541,10 +573,14 @@ void CMediaBrowserWnd::OnDrawerOpened()
 			RefreshTree(true, false);
 		}
 	}
+	RefreshHistory();
 	if (m_highlightDirty) UpdateHighlight();
+	ContinueRestore();
 	if (m_locatePending) ContinueLocate();
 	ScheduleTreeUpdate();
 	ScheduleFilter();
+	UpdateWatch();
+	if (!m_watchDirty.empty()) SetTimer(TIMER_WATCH_REFRESH, 350, nullptr);
 }
 
 void CMediaBrowserWnd::RefreshTree(bool all, bool force)
@@ -629,6 +665,7 @@ void CMediaBrowserWnd::RemoveRoot(HTREEITEM item)
 	}), roots.end());
 	m_tree.DeleteItem(item); // Never delete anything from the filesystem.
 	ScheduleFilter();
+	UpdateWatch();
 	for (auto root = m_tree.GetRootItem(); root; root = m_tree.GetNextSiblingItem(root)) {
 		for (size_t i = 0; i < roots.size(); ++i)
 			if (m_nodes.at(root).path.CompareNoCase(roots[i].first) == 0) m_tree.SetItemData(root, i + 1);
@@ -855,8 +892,11 @@ void CMediaBrowserWnd::EndFileChange()
 		if (!m_openSession && !m_motionActive) OnDrawerOpened();
 		if (m_highlightDirty) UpdateHighlight();
 		if (m_locatePending) ContinueLocate();
+		ContinueRestore();
 		ScheduleTreeUpdate();
 		ScheduleFilter();
+		UpdateWatch();
+		if (!m_watchDirty.empty()) SetTimer(TIMER_WATCH_REFRESH, 350, nullptr);
 		RecheckAutoHide();
 	}
 }
@@ -1050,55 +1090,217 @@ void CMediaBrowserWnd::UpdateHighlight()
 void CMediaBrowserWnd::LocateCurrent()
 {
 	if (m_filterActive) m_search.SetWindowTextW(L"");
+	CancelRestore();
 	m_locatePending = !m_currentPath.IsEmpty();
 	m_locateRetried.clear();
 	ContinueLocate();
 }
 
-void CMediaBrowserWnd::ContinueLocate()
+HTREEITEM CMediaBrowserWnd::FindOrLoadPath(const CStringW& path, std::set<uint64_t>& retried, bool& waiting)
 {
-	if (!m_locatePending || !IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing || m_fileOperationActive) return;
+	waiting = false;
 	HTREEITEM item = nullptr;
 	int longest = 0;
 	for (auto root = m_tree.GetRootItem(); root; root = m_tree.GetNextSiblingItem(root)) {
 		const auto it = m_nodes.find(root);
-		if (it != m_nodes.end() && ContainsBrowserPath(it->second.path, m_currentPath) && it->second.path.GetLength() > longest) {
+		if (it != m_nodes.end() && ContainsBrowserPath(it->second.path, path) && it->second.path.GetLength() > longest) {
 			item = root;
 			longest = it->second.path.GetLength();
 		}
 	}
 	while (item) {
 		const auto& node = m_nodes.at(item);
-		if (node.path.CompareNoCase(m_currentPath) == 0) {
-			m_tree.SelectItem(item);
-			m_tree.EnsureVisible(item);
-			m_locatePending = false;
-			return;
-		}
-		// Expand on the UI thread and let the async scanner discover each
-		// missing path segment. Never recursively enumerate unrelated folders.
+		if (node.path.CompareNoCase(path) == 0) return item;
 		if (!(m_tree.GetItemState(item, TVIS_EXPANDED) & TVIS_EXPANDED)) m_tree.Expand(item, TVE_EXPAND);
 		HTREEITEM next = nullptr;
 		for (auto child = m_tree.GetChildItem(item); child; child = m_tree.GetNextSiblingItem(child)) {
 			const auto it = m_nodes.find(child);
-			if (it != m_nodes.end() && ContainsBrowserPath(it->second.path, m_currentPath)) {
+			if (it != m_nodes.end() && ContainsBrowserPath(it->second.path, path)) {
 				next = child;
 				break;
 			}
 		}
-		if (next) {
-			item = next;
-			continue;
-		}
-		if (node.state == LoadState::Loading) return;
+		if (next) { item = next; continue; }
+		if (node.state == LoadState::Loading) { waiting = true; return nullptr; }
 		if (node.state == LoadState::Failed) break;
-		if (m_locateRetried.insert(node.id).second) {
+		if (retried.insert(node.id).second) {
 			QueueScan(item);
-			if (node.state == LoadState::Loading) return;
+			if (node.state == LoadState::Loading) { waiting = true; return nullptr; }
 		}
 		break;
 	}
-	m_locatePending = false;
+	return nullptr;
+}
+
+void CMediaBrowserWnd::ContinueLocate()
+{
+	if (!m_locatePending || !IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing || m_fileOperationActive) return;
+	bool waiting = false;
+	const auto item = FindOrLoadPath(m_currentPath, m_locateRetried, waiting);
+	if (item) {
+		m_tree.SelectItem(item);
+		m_tree.EnsureVisible(item);
+		UpdateWatch();
+	}
+	m_locatePending = waiting;
+}
+
+void CMediaBrowserWnd::LoadBrowseState()
+{
+	CancelRestore();
+	auto& profile = AfxGetProfile();
+	int count = 0;
+	profile.ReadInt(IDS_R_SETTINGS, L"MediaBrowserExpandedCount", count, 0, 64);
+	for (int i = 0; i < count; ++i) {
+		CStringW key, path;
+		key.Format(L"MediaBrowserExpanded%d", i);
+		if (profile.ReadString(IDS_R_SETTINGS, key, path) && !path.IsEmpty())
+			m_restorePaths.emplace_back(NormalizeBrowserPath(path));
+	}
+	profile.ReadString(IDS_R_SETTINGS, L"MediaBrowserLastSelection", m_restoreSelection);
+	profile.ReadString(IDS_R_SETTINGS, L"MediaBrowserFirstVisible", m_restoreTop);
+}
+
+void CMediaBrowserWnd::SaveBrowseState()
+{
+	// Do not overwrite a saved session if the drawer never opened, or if
+	// a slow directory prevented the original session from being restored.
+	if (m_firstOpen || !::IsWindow(m_tree.m_hWnd) || !m_restorePaths.empty()
+			|| !m_restoreSelection.IsEmpty() || !m_restoreTop.IsEmpty()) return;
+	std::vector<CStringW> expanded;
+	for (const auto& pair : m_nodes) {
+		if (pair.second.kind != NodeKind::Video && (m_tree.GetItemState(pair.first, TVIS_EXPANDED) & TVIS_EXPANDED))
+			expanded.push_back(pair.second.path);
+	}
+	std::sort(expanded.begin(), expanded.end(), [](const CStringW& a, const CStringW& b) {
+		if (a.GetLength() != b.GetLength()) return a.GetLength() < b.GetLength();
+		return a.CompareNoCase(b) < 0;
+	});
+	auto& profile = AfxGetProfile();
+	const int count = static_cast<int>(std::min<size_t>(expanded.size(), 64));
+	profile.WriteInt(IDS_R_SETTINGS, L"MediaBrowserExpandedCount", count);
+	for (int i = 0; i < count; ++i) {
+		CStringW key;
+		key.Format(L"MediaBrowserExpanded%d", i);
+		profile.WriteString(IDS_R_SETTINGS, key, expanded[i]);
+	}
+	const auto selected = m_nodes.find(m_tree.GetSelectedItem());
+	const auto first = m_nodes.find(m_tree.GetFirstVisibleItem());
+	profile.WriteString(IDS_R_SETTINGS, L"MediaBrowserLastSelection",
+		selected == m_nodes.end() ? CStringW() : selected->second.path);
+	profile.WriteString(IDS_R_SETTINGS, L"MediaBrowserFirstVisible",
+		first == m_nodes.end() ? CStringW() : first->second.path);
+}
+
+void CMediaBrowserWnd::CancelRestore()
+{
+	m_restorePaths.clear();
+	m_restoreSelection.Empty();
+	m_restoreTop.Empty();
+	m_restoreRetried.clear();
+}
+
+void CMediaBrowserWnd::ContinueRestore()
+{
+	if (!IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing || m_fileOperationActive) return;
+	while (!m_restorePaths.empty()) {
+		bool waiting = false;
+		const auto item = FindOrLoadPath(m_restorePaths.front(), m_restoreRetried, waiting);
+		if (waiting) return;
+		if (item && m_nodes.at(item).kind != NodeKind::Video) m_tree.Expand(item, TVE_EXPAND);
+		m_restorePaths.pop_front();
+		m_restoreRetried.clear();
+	}
+	if (AfxGetAppSettings().bMediaBrowserFollowPlayback && !m_currentPath.IsEmpty()) {
+		m_restoreSelection.Empty();
+		m_restoreTop.Empty();
+	}
+	if (!m_restoreSelection.IsEmpty()) {
+		bool waiting = false;
+		const auto item = FindOrLoadPath(m_restoreSelection, m_restoreRetried, waiting);
+		if (waiting) return;
+		if (item) { m_tree.SelectItem(item); m_tree.EnsureVisible(item); }
+		m_restoreSelection.Empty();
+		m_restoreRetried.clear();
+	}
+	if (!m_restoreTop.IsEmpty()) {
+		bool waiting = false;
+		const auto item = FindOrLoadPath(m_restoreTop, m_restoreRetried, waiting);
+		if (waiting) return;
+		if (item) m_tree.Select(item, TVGN_FIRSTVISIBLE);
+		m_restoreTop.Empty();
+		m_restoreRetried.clear();
+	}
+}
+
+void CMediaBrowserWnd::RefreshHistory()
+{
+	const auto& s = AfxGetAppSettings();
+	if (!s.bKeepHistory) {
+		m_historyPositions.clear();
+		m_historyTick = 0;
+		return;
+	}
+	const ULONGLONG now = GetTickCount64();
+	if (m_historyTick && now - m_historyTick < 5000) return;
+	m_historyTick = now;
+	std::vector<SessionInfo> history;
+	AfxGetMyApp()->m_HistoryFile.GetRecentSessions(history, s.nHistoryEntriesMax);
+	m_historyPositions.clear();
+	for (const auto& entry : history) {
+		if (entry.Position <= 0) continue;
+		CStringW path = NormalizeBrowserPath(entry.Path);
+		path.MakeLower();
+		m_historyPositions.emplace(path.GetString(), entry.Position);
+	}
+	m_tree.Invalidate(FALSE);
+}
+
+void CMediaBrowserWnd::UpdateWatch()
+{
+	if (!IsDrawerVisible() || m_motionActive) return;
+	std::vector<CMediaBrowserWatch::Directory> directories;
+	std::set<uint64_t> included;
+	auto row = m_tree.GetFirstVisibleItem();
+	for (unsigned i = 0; row && i <= m_tree.GetVisibleCount() && directories.size() < 16;
+			++i, row = m_tree.GetNextVisibleItem(row)) {
+		for (auto parent = row; parent && directories.size() < 16; parent = m_tree.GetParentItem(parent)) {
+			const auto it = m_nodes.find(parent);
+			if (it == m_nodes.end() || it->second.kind == NodeKind::Video
+					|| !(m_tree.GetItemState(parent, TVIS_EXPANDED) & TVIS_EXPANDED)) continue;
+			if (included.insert(it->second.id).second)
+				directories.emplace_back(it->second.id, it->second.path.GetString());
+		}
+	}
+	std::sort(directories.begin(), directories.end());
+	m_watch.SetDirectories(std::move(directories));
+}
+
+LRESULT CMediaBrowserWnd::OnWatchReady(WPARAM, LPARAM)
+{
+	const auto changed = m_watch.TakeChanges();
+	m_watchDirty.insert(changed.begin(), changed.end());
+	if (IsDrawerVisible() && !m_motionActive && !m_watchDirty.empty())
+		SetTimer(TIMER_WATCH_REFRESH, 350, nullptr);
+	return 0;
+}
+
+void CMediaBrowserWnd::ApplyWatchChanges()
+{
+	KillTimer(TIMER_WATCH_REFRESH);
+	if (!IsDrawerVisible() || m_motionActive) return;
+	if (!m_menuActive && !m_labelEditing && !m_fileOperationActive) {
+		for (auto it = m_watchDirty.begin(); it != m_watchDirty.end();) {
+			const auto item = ItemById(*it);
+			auto node = m_nodes.find(item);
+			if (node == m_nodes.end()) { it = m_watchDirty.erase(it); continue; }
+			if (node->second.state == LoadState::Loading) { ++it; continue; }
+			node->second.lastScan = 0;
+			QueueScan(item, true);
+			it = m_watchDirty.erase(it);
+		}
+	}
+	if (!m_watchDirty.empty()) SetTimer(TIMER_WATCH_REFRESH, 350, nullptr);
 }
 
 void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
@@ -1262,10 +1464,18 @@ void CMediaBrowserWnd::OnTreeCustomDraw(NMHDR* pNMHDR, LRESULT* pResult)
 	*pResult = CDRF_DODEFAULT;
 	if (draw->nmcd.dwDrawStage == CDDS_PREPAINT) {
 		*pResult = CDRF_NOTIFYITEMDRAW;
-	} else if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT
-			&& !(draw->nmcd.uItemState & CDIS_SELECTED)
-			&& m_highlighted.count(reinterpret_cast<HTREEITEM>(draw->nmcd.dwItemSpec))) {
-		draw->clrText = AfxGetAppSettings().bUseDarkTheme ? ThemeRGB(118, 192, 239) : RGB(0, 94, 153);
+	} else if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT && !(draw->nmcd.uItemState & CDIS_SELECTED)) {
+		const auto item = reinterpret_cast<HTREEITEM>(draw->nmcd.dwItemSpec);
+		if (m_highlighted.count(item)) draw->clrText = AfxGetAppSettings().bUseDarkTheme ? ThemeRGB(118, 192, 239) : RGB(0, 94, 153);
+		else {
+			const auto node = m_nodes.find(item);
+			if (node != m_nodes.end() && node->second.kind == NodeKind::Video) {
+				CStringW key = node->second.path;
+				key.MakeLower();
+				if (m_historyPositions.count(key.GetString()))
+					draw->clrText = AfxGetAppSettings().bUseDarkTheme ? ThemeRGB(130, 166, 144) : RGB(60, 115, 74);
+			}
+		}
 	}
 }
 
@@ -1328,6 +1538,8 @@ void CMediaBrowserWnd::ApplyFilter()
 		const int order = ::StrCmpLogicalW(a.first, b.first);
 		return order ? order < 0 : a.second < b.second;
 	});
+	const int oldSelection = m_searchResults.GetCurSel();
+	const uint64_t selectedId = oldSelection >= 0 && static_cast<size_t>(oldSelection) < m_searchIds.size() ? m_searchIds[oldSelection] : 0;
 	m_searchResults.SetRedraw(FALSE);
 	m_searchResults.ResetContent();
 	m_searchIds.clear();
@@ -1338,7 +1550,11 @@ void CMediaBrowserWnd::ApplyFilter()
 	}
 	if (matches.size() > count) m_searchResults.AddString(L"结果超过 1000 项，请缩小筛选范围");
 	if (matches.empty()) m_searchResults.AddString(L"未找到匹配的已加载视频");
-	if (!m_searchIds.empty()) m_searchResults.SetCurSel(0);
+	if (!m_searchIds.empty()) {
+		const auto selected = std::find(m_searchIds.begin(), m_searchIds.end(), selectedId);
+		if (selected != m_searchIds.end()) m_searchResults.SetCurSel(static_cast<int>(std::distance(m_searchIds.begin(), selected)));
+		else if (!selectedId) m_searchResults.SetCurSel(0);
+	}
 	m_searchResults.SetRedraw(TRUE);
 	m_searchResults.Invalidate(FALSE);
 	m_searchDirty = false;
@@ -1727,6 +1943,13 @@ void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 {
 	MbTrace(L"HideDrawer suppress=%d restoreFocus=%d state=%d", (int)bSuppressAutoShow, (int)restoreFocus, (int)m_state);
 	KillTimer(TIMER_FILTER);
+	KillTimer(TIMER_WATCH_REFRESH);
+	m_watch.SetDirectories({});
+	for (const auto id : m_watchDirty) {
+		const auto it = m_nodes.find(ItemById(id));
+		if (it != m_nodes.end()) it->second.lastScan = 0;
+	}
+	m_watchDirty.clear();
 	StopTreeUpdate();
 	m_openSession = false;
 	StopMotion();
@@ -1775,6 +1998,7 @@ void CMediaBrowserWnd::ForceHide()
 void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 {
 	if (nIDEvent == TIMER_FILE_RESULT) { FinishFileChange(); return; }
+	if (nIDEvent == TIMER_WATCH_REFRESH) { ApplyWatchChanges(); return; }
 	if (nIDEvent == TIMER_FILTER) { ApplyFilter(); return; }
 	if (nIDEvent == TIMER_TREE_UPDATE) {
 		ApplyTreeBatch();
@@ -2069,6 +2293,7 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 	}
 	if (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_KEYDOWN) {
 		drawer->m_locatePending = false;
+		drawer->CancelRestore();
 	}
 	if (msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) {
 		drawer->TrackPointer(hwnd, msg == WM_NCMOUSEMOVE);
@@ -2086,10 +2311,12 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 		drawer->m_bRoutingWheel = true;
 		const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
 		drawer->m_bRoutingWheel = wasRouting;
+		drawer->UpdateWatch();
 		MbTrace(L"tree wheel: delta=%d -> %d", (short)HIWORD(wp), (int)result);
 		return 0;
 	}
 	const LRESULT result = DefSubclassProc(hwnd, msg, wp, lp);
+	if (msg == WM_VSCROLL) drawer->UpdateWatch();
 	if (msg == WM_MOUSELEAVE || msg == WM_NCMOUSELEAVE || msg == WM_CAPTURECHANGED
 			|| msg == WM_LBUTTONUP || msg == WM_NCLBUTTONUP) {
 		drawer->RecheckAutoHide();

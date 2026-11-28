@@ -47,6 +47,7 @@ private:
 		TIMER_TREE_UPDATE = 4, // armed only while applying a result
 		TIMER_FILTER = 5,
 		TIMER_FILE_RESULT = 6,
+		TIMER_WATCH_REFRESH = 7,
 	};
 
 	enum BrowserState {
@@ -133,7 +134,15 @@ private:
 	static constexpr UINT WM_SCAN_READY = WM_APP + 0x511;
 	static constexpr UINT WM_RENAME_READY = WM_APP + 0x512;
 	static constexpr UINT WM_FILE_READY = WM_APP + 0x513;
+	static constexpr UINT WM_WATCH_READY = WM_APP + 0x514;
 	CMediaBrowserModel m_model;
+	CMediaBrowserWatch m_watch;
+	std::set<uint64_t> m_watchDirty;
+	std::deque<CStringW> m_restorePaths;
+	CStringW m_restoreSelection, m_restoreTop;
+	std::set<uint64_t> m_restoreRetried;
+	std::map<std::wstring, REFERENCE_TIME> m_historyPositions;
+	ULONGLONG m_historyTick = 0;
 	std::map<HTREEITEM, Node> m_nodes;
 	std::map<uint64_t, HTREEITEM> m_nodeItems;
 	std::deque<CMediaBrowserModel::Result> m_scanResults;
@@ -233,6 +242,14 @@ private:
 	void UpdateHighlight();
 	void LocateCurrent();
 	void ContinueLocate();
+	HTREEITEM FindOrLoadPath(const CStringW& path, std::set<uint64_t>& retried, bool& waiting);
+	void LoadBrowseState();
+	void SaveBrowseState();
+	void ContinueRestore();
+	void CancelRestore();
+	void UpdateWatch();
+	void ApplyWatchChanges();
+	void RefreshHistory();
 	HTREEITEM ItemById(uint64_t id) const;
 
 	void ScaleFonts();
@@ -302,6 +319,8 @@ protected:
 	afx_msg LRESULT OnScanReady(WPARAM, LPARAM);
 	afx_msg LRESULT OnRenameReady(WPARAM, LPARAM);
 	afx_msg LRESULT OnFileReady(WPARAM, LPARAM);
+	afx_msg LRESULT OnWatchReady(WPARAM, LPARAM);
+	afx_msg void OnTreeItemExpanded(NMHDR*, LRESULT*);
 	afx_msg void OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);

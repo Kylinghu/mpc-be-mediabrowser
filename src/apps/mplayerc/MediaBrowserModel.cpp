@@ -253,3 +253,120 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 	});
 	return result;
 }
+
+struct CMediaBrowserWatch::State {
+	std::mutex mutex;
+	HANDLE wake = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	HWND target = nullptr;
+	UINT message = 0;
+	bool stopped = false;
+	std::vector<Directory> directories;
+	std::set<uint64_t> changes;
+	~State() { if (wake) ::CloseHandle(wake); }
+};
+
+CMediaBrowserWatch::~CMediaBrowserWatch() { Stop(); }
+
+void CMediaBrowserWatch::Start(HWND target, UINT message)
+{
+	Stop();
+	auto state = std::make_shared<State>();
+	if (!state->wake) return;
+	state->target = target;
+	state->message = message;
+	try {
+		std::thread(&CMediaBrowserWatch::Watch, state).detach();
+		m_state = std::move(state);
+	} catch (...) {}
+}
+
+void CMediaBrowserWatch::Stop()
+{
+	auto state = std::move(m_state);
+	if (!state) return;
+	std::lock_guard<std::mutex> lock(state->mutex);
+	state->stopped = true;
+	state->target = nullptr;
+	::SetEvent(state->wake);
+}
+
+void CMediaBrowserWatch::SetDirectories(std::vector<Directory> directories)
+{
+	auto state = m_state;
+	if (!state) return;
+	std::lock_guard<std::mutex> lock(state->mutex);
+	if (state->stopped || state->directories == directories) return;
+	state->directories = std::move(directories);
+	::SetEvent(state->wake);
+}
+
+std::set<uint64_t> CMediaBrowserWatch::TakeChanges()
+{
+	auto state = m_state;
+	if (!state) return {};
+	std::lock_guard<std::mutex> lock(state->mutex);
+	std::set<uint64_t> changes;
+	changes.swap(state->changes);
+	return changes;
+}
+
+void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
+{
+	struct Watched {
+		std::wstring path;
+		HANDLE handle = INVALID_HANDLE_VALUE;
+	};
+	std::map<uint64_t, Watched> watched;
+	for (;;) {
+		std::vector<HANDLE> handles{state->wake};
+		std::vector<uint64_t> ids;
+		for (const auto& pair : watched) {
+			handles.push_back(pair.second.handle);
+			ids.push_back(pair.first);
+		}
+		const DWORD signaled = ::WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
+		if (signaled == WAIT_OBJECT_0) {
+			std::vector<Directory> directories;
+			{
+				std::lock_guard<std::mutex> lock(state->mutex);
+				if (state->stopped) break;
+				directories = state->directories;
+			}
+			for (auto it = watched.begin(); it != watched.end();) {
+				const auto retained = std::find_if(directories.begin(), directories.end(), [&](const Directory& d) {
+					return d.first == it->first && d.second == it->second.path;
+				});
+				if (retained != directories.end()) ++it;
+				else {
+					::FindCloseChangeNotification(it->second.handle);
+					it = watched.erase(it);
+				}
+			}
+			for (const auto& directory : directories) {
+				if (watched.size() >= 16 || watched.count(directory.first)) continue;
+				const auto& path = directory.second;
+				if (path.size() < 3 || path[1] != L':' || path[2] != L'\\'
+						|| ::GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) continue;
+				HANDLE handle = ::FindFirstChangeNotificationW(LongPath(path).c_str(), FALSE,
+					FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+				if (handle != INVALID_HANDLE_VALUE) watched.emplace(directory.first, Watched{path, handle});
+			}
+			continue;
+		}
+		if (signaled < WAIT_OBJECT_0 + 1 || signaled >= WAIT_OBJECT_0 + handles.size()) break;
+		const auto id = ids[signaled - WAIT_OBJECT_0 - 1];
+		auto it = watched.find(id);
+		if (it == watched.end()) continue;
+		if (!::FindNextChangeNotification(it->second.handle)) {
+			::FindCloseChangeNotification(it->second.handle);
+			watched.erase(it);
+		}
+		std::lock_guard<std::mutex> lock(state->mutex);
+		if (!state->stopped) {
+			const bool notify = state->changes.empty();
+			state->changes.insert(id);
+			if (notify) ::PostMessageW(state->target, state->message, 0, 0);
+		}
+	}
+	for (const auto& pair : watched) ::FindCloseChangeNotification(pair.second.handle);
+}
