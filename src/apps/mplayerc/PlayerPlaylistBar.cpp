@@ -2331,6 +2331,34 @@ void CPlayerPlaylistBar::Append(std::list<CString>& fns, const bool bMulti, CSub
 	curPlayList.m_nSelected_idx = INT_MAX;
 }
 
+bool CPlayerPlaylistBar::QueueMediaBrowserFiles(const std::vector<CStringW>& files,
+	bool replace, bool next, const CStringW& start)
+{
+	if (files.empty()) return false;
+	if (replace || GetCurTab().type == PL_EXPLORER) SelectDefaultPlaylist();
+	if (replace) Empty();
+
+	auto& playlist = GetCurPlayList();
+	POSITION after = next ? playlist.GetPos() : nullptr;
+	POSITION selected = nullptr;
+	for (const auto& path : files) {
+		CPlaylistItem item;
+		item.m_fi = path;
+		// The browser already enumerated and classified these paths. Do not
+		// probe every media file or read its duration on the UI thread.
+		POSITION pos = after ? playlist.InsertAfter(after, item) : playlist.AddTail(item);
+		if (next) after = pos;
+		if (replace && !selected && (start.IsEmpty() || path.CompareNoCase(start) == 0)) selected = pos;
+	}
+	if (replace) playlist.SetPos(selected ? selected : playlist.GetHeadPosition());
+	playlist.m_nFilesCount = -1;
+	Refresh();
+	if (replace) EnsureVisible(playlist.GetPos());
+	SavePlaylist();
+	UpdateList();
+	return true;
+}
+
 void CPlayerPlaylistBar::Append(const CFileItemList& fis)
 {
 	if (GetCurTab().type == PL_EXPLORER) {
