@@ -54,11 +54,12 @@ private:
 		MBS_CLOSING,
 	};
 
-	static constexpr DWORD SHOW_DELAY_MS = 40;
-	static constexpr DWORD HIDE_DELAY_MS = 70;
+	static constexpr DWORD SHOW_DELAY_MS = 30;
+	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
-	static constexpr double OPEN_MS = 180.0;
-	static constexpr double CLOSE_MS = 150.0;
+	// Critically damped motion; rates are in inverse seconds.
+	static constexpr double OPEN_RATE = 38.0;
+	static constexpr double CLOSE_RATE = 46.0;
 	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
 	static constexpr int    HEADER_DIP = 32;     // top bar height
@@ -80,7 +81,9 @@ private:
 	bool m_manualClosing = false;
 	bool m_motionActive = false;
 	bool m_motionOpening = false;
-	double m_motionPhase = 0.0;
+	double m_motionPhase = 0.0; // visible fraction
+	double m_motionVelocity = 0.0;
+	std::shared_ptr<int> m_windowSession;
 	std::chrono::steady_clock::time_point m_motionTime{};
 	int m_revealPx = -1;
 	CRect m_motionRect{ 0, 0, 0, 0 };
@@ -100,6 +103,7 @@ private:
 		NodeKind kind = NodeKind::Folder;
 		LoadState state = LoadState::Unloaded;
 		uint64_t serial = 0;
+		ULONGLONG lastScan = 0;
 		HTREEITEM status = nullptr;
 	};
 	struct ApplyJob {
@@ -180,13 +184,13 @@ private:
 	HTREEITEM InsertNode(const CStringW& name, const CStringW& path, NodeKind kind,
 		HTREEITEM parent, HTREEITEM after = TVI_LAST);
 	void SetStatus(HTREEITEM item, LPCWSTR text);
-	void QueueScan(HTREEITEM item);
+	void QueueScan(HTREEITEM item, bool background = false);
 	void ScheduleTreeUpdate();
 	void StopTreeUpdate();
 	void ApplyTreeBatch();
 	void FinishDirectory(HTREEITEM item, bool success);
 	void OnDrawerOpened();
-	void RefreshTree(bool all = false);
+	void RefreshTree(bool all = false, bool force = true);
 	void AddRootFolder(const CStringW& path);
 	void BrowseForRoot();
 	void RemoveRoot(HTREEITEM item);
@@ -233,6 +237,8 @@ public:
 	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
 	void OnPlaybackChanged(const CStringW& path);
+	void CancelPendingPlayback() { m_playIntent.reset(); }
+	bool IsFileOperationActive() const { return m_fileOperationActive; }
 	bool IsEditingRootLabel() const { return m_labelEditing; }
 	bool OwnsKeyboardWindow(HWND hwnd) const { return ::IsWindow(m_hWnd) && (hwnd == m_hWnd || ::IsChild(m_hWnd, hwnd)); }
 	BOOL HandleBrowserKey(MSG* msg);

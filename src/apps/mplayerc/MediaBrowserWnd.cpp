@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include <cmath>
 #include "MainFrm.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserFileOps.h"
@@ -120,6 +121,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	}
 
 	ResetInteraction();
+	m_windowSession = std::make_shared<int>(0);
 	m_bPinned = AfxGetAppSettings().bMediaBrowserPinned;
 	ScaleFonts();
 
@@ -151,6 +153,8 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 void CMediaBrowserWnd::OnDestroy()
 {
+	m_windowSession.reset();
+	m_fileOperationActive = false;
 	StopTreeUpdate();
 	m_model.Stop();
 	m_scanResults.clear();
@@ -269,13 +273,15 @@ void CMediaBrowserWnd::PopulateTree()
 	if (roots.empty()) m_hint = m_tree.InsertItem(L"＋ 添加媒体文件夹");
 }
 
-void CMediaBrowserWnd::QueueScan(HTREEITEM item)
+void CMediaBrowserWnd::QueueScan(HTREEITEM item, bool background)
 {
 	auto it = m_nodes.find(item);
 	if (it == m_nodes.end() || it->second.kind == NodeKind::Video
 			|| it->second.state == LoadState::Loading || !IsDrawerVisible()) return;
 	auto& node = it->second;
+	if (background && node.lastScan && GetTickCount64() - node.lastScan < 2000) return;
 	CMediaBrowserModel::Request request;
+	request.background = background;
 	request.node = node.id;
 	request.serial = ++m_nextSerial;
 	request.path = node.path.GetString();
@@ -302,11 +308,13 @@ void CMediaBrowserWnd::QueueScan(HTREEITEM item)
 
 LRESULT CMediaBrowserWnd::OnScanReady(WPARAM, LPARAM)
 {
+	const std::weak_ptr<int> session = m_windowSession;
 	for (auto& result : m_model.TakeResults()) {
 		const auto item = ItemById(result.node);
 		const auto it = m_nodes.find(item);
 		if (it != m_nodes.end() && it->second.serial == result.serial) {
 			TryPlayResult(result);
+			if (session.expired()) return 0;
 			m_scanResults.push_back(std::move(result));
 		}
 	}
@@ -334,6 +342,7 @@ void CMediaBrowserWnd::FinishDirectory(HTREEITEM item, bool success)
 	if (it == m_nodes.end()) return;
 	const uint64_t id = it->second.id;
 	it->second.state = success ? LoadState::Loaded : LoadState::Failed;
+	it->second.lastScan = GetTickCount64();
 	if (success) {
 		SetStatus(item, nullptr);
 		if (!m_tree.GetChildItem(item)) SetStatus(item, L"（空文件夹）");
@@ -477,7 +486,10 @@ void CMediaBrowserWnd::OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	auto* notification = reinterpret_cast<NMTREEVIEW*>(pNMHDR);
 	*pResult = 0;
-	if (notification->action & TVE_EXPAND) QueueScan(notification->itemNew.hItem);
+	if (notification->action & TVE_EXPAND) {
+		const auto it = m_nodes.find(notification->itemNew.hItem);
+		if (it != m_nodes.end() && it->second.state != LoadState::Loaded) QueueScan(it->first);
+	}
 }
 
 void CMediaBrowserWnd::OnDrawerOpened()
@@ -490,7 +502,7 @@ void CMediaBrowserWnd::OnDrawerOpened()
 			const auto root = m_tree.GetRootItem();
 			if (root && m_nodes.count(root)) m_tree.Expand(root, TVE_EXPAND);
 		} else {
-			RefreshTree(true);
+			RefreshTree(true, false);
 		}
 	}
 	if (m_highlightDirty) UpdateHighlight();
@@ -498,7 +510,7 @@ void CMediaBrowserWnd::OnDrawerOpened()
 	ScheduleTreeUpdate();
 }
 
-void CMediaBrowserWnd::RefreshTree(bool all)
+void CMediaBrowserWnd::RefreshTree(bool all, bool force)
 {
 	if (!IsDrawerVisible()) return;
 	if (!all) {
@@ -519,7 +531,7 @@ void CMediaBrowserWnd::RefreshTree(bool all)
 			if (m_tree.GetItemState(parent, TVIS_EXPANDED) & TVIS_EXPANDED) folders.insert(parent);
 		}
 	}
-	for (const auto folder : folders) QueueScan(folder);
+	for (const auto folder : folders) QueueScan(folder, !force);
 }
 
 void CMediaBrowserWnd::AddRootFolder(const CStringW& path)
@@ -555,11 +567,14 @@ void CMediaBrowserWnd::AddRootFolder(const CStringW& path)
 
 void CMediaBrowserWnd::BrowseForRoot()
 {
+	const std::weak_ptr<int> session = m_windowSession;
 	m_menuActive = true;
 	const auto& roots = AfxGetAppSettings().mediaBrowserRoots;
 	CFolderPickerDialog dialog(roots.empty() ? CStringW() : roots.back().first,
 		OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR, this);
-	if (dialog.DoModal() == IDOK) AddRootFolder(dialog.GetPathName());
+	const auto answer = dialog.DoModal();
+	if (session.expired()) return;
+	if (answer == IDOK) AddRootFolder(dialog.GetPathName());
 	m_menuActive = false;
 	ScheduleTreeUpdate();
 	RecheckAutoHide();
@@ -726,10 +741,12 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 		::MessageBoxW(frame->m_hWnd, L"媒体正在打开或关闭，请在操作完成后重试。", L"媒体浏览器", MB_OK | MB_ICONINFORMATION);
 		return;
 	}
+	const std::weak_ptr<int> session = m_windowSession;
 	m_fileOperationActive = true;
 	StopTreeUpdate();
 	m_playIntent.reset();
 	const auto resume = [&]() {
+		if (session.expired()) return;
 		m_fileOperationActive = false;
 		if (IsDrawerVisible()) {
 			if (!m_openSession && !m_motionActive) OnDrawerOpened();
@@ -742,7 +759,9 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	if (deleting) {
 		CStringW message = L"将以下视频移入回收站？\n\n" + path;
 		if (playNext) message += L"\n\n如果正在播放此视频，成功后播放下一项。";
-		if (::MessageBoxW(frame->m_hWnd, message, L"媒体浏览器", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+		const auto answer = ::MessageBoxW(frame->m_hWnd, message, L"媒体浏览器", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+		if (session.expired()) return;
+		if (answer != IDYES) {
 			resume();
 			return;
 		}
@@ -771,6 +790,7 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	const bool current = !playing.IsEmpty() && playing.CompareNoCase(path) == 0;
 	const REFERENCE_TIME position = current ? frame->GetPos() : INVALID_TIME;
 	if (current) frame->CloseMedia();
+	if (session.expired()) return;
 	if (current && frame->GetLoadState() != MLS_CLOSED) {
 		resume();
 		return;
@@ -779,8 +799,10 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	CStringW destination;
 	const auto result = deleting ? MediaBrowserFileOps::RecycleVideo(frame->m_hWnd, path)
 		: MediaBrowserFileOps::RenameVideo(path, newName, destination);
+	if (session.expired()) return;
 	if (!result.ok()) {
 		if (current) ReopenBrowserFile(path, position);
+		if (session.expired()) return;
 		if (!result.cancelled) {
 			CStringW error;
 			error.Format(L"文件操作未完成（0x%08lX）。\n\n%s\n\n不会继续修改播放列表。", static_cast<unsigned long>(result.hr), path.GetString());
@@ -995,6 +1017,7 @@ void CMediaBrowserWnd::ContinueLocate()
 void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 {
 	if (m_fileOperationActive) return;
+	const std::weak_ptr<int> session = m_windowSession;
 	HTREEITEM item = m_tree.GetSelectedItem();
 	if (point.x == -1 && point.y == -1) {
 		::GetCursorPos(&point);
@@ -1055,6 +1078,7 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 	m_menuActive = true;
 	m_pMainFrame->SetColorMenu(menu);
 	const UINT cmd = menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD, point.x, point.y, this);
+	if (session.expired()) return;
 	m_menuActive = false;
 	switch (cmd) {
 		case 1: BrowseForRoot(); break;
@@ -1114,6 +1138,7 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 			}
 			break;
 	}
+	if (session.expired()) return;
 	if (m_highlightDirty && !m_labelEditing && !m_motionActive && IsDrawerVisible()) UpdateHighlight();
 	if (m_locatePending && !m_labelEditing) ContinueLocate();
 	ScheduleTreeUpdate();
@@ -1254,8 +1279,7 @@ bool CMediaBrowserWnd::ApplyMotionFrame()
 	const int width = m_motionRect.Width();
 	if (width <= 0 || m_motionRect.Height() <= 0) return false;
 	const double p = std::clamp(m_motionPhase, 0.0, 1.0);
-	const double inv = 1.0 - p;
-	const int reveal = std::clamp(static_cast<int>(width * (1.0 - inv * inv) + 0.5), 1, width);
+	const int reveal = std::clamp(static_cast<int>(width * p + 0.5), 1, width);
 	if (reveal == m_revealPx) return true;
 	const int x = m_motionRect.right - reveal;
 	const UINT flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
@@ -1288,6 +1312,7 @@ void CMediaBrowserWnd::FinishMotion()
 		return;
 	}
 	m_motionPhase = 1.0;
+	m_motionVelocity = 0.0;
 	if (m_state != MBS_PENDING_HIDE) m_state = MBS_VISIBLE;
 	const CRect target = OpenRect();
 	CRect current;
@@ -1321,10 +1346,12 @@ void CMediaBrowserWnd::StartMotion(bool opening)
 		UpdatePosition(); // full-size layout once, while hidden
 		m_motionRect = OpenRect();
 		m_motionPhase = IsDrawerVisible() ? 1.0 : 0.0;
+		m_motionVelocity = 0.0;
 		m_revealPx = -1;
 	} else {
 		m_motionRect = OpenRect();
 		m_motionPhase = 1.0;
+		m_motionVelocity = 0.0;
 		m_revealPx = -1;
 	}
 	DisarmTimers();
@@ -1355,10 +1382,19 @@ void CMediaBrowserWnd::TickMotion()
 		return;
 	}
 	const auto now = std::chrono::steady_clock::now();
-	const double elapsed = std::chrono::duration<double, std::milli>(now - m_motionTime).count();
+	const double elapsed = std::chrono::duration<double>(now - m_motionTime).count();
 	m_motionTime = now;
-	m_motionPhase = std::clamp(m_motionPhase + (m_motionOpening ? elapsed / OPEN_MS : -elapsed / CLOSE_MS), 0.0, 1.0);
-	if ((m_motionOpening && m_motionPhase >= 1.0) || (!m_motionOpening && m_motionPhase <= 0.0)) {
+	const double target = m_motionOpening ? 1.0 : 0.0;
+	const double rate = m_motionOpening ? OPEN_RATE : CLOSE_RATE;
+	const double offset = m_motionPhase - target;
+	const double slope = m_motionVelocity + rate * offset;
+	const double decay = std::exp(-rate * elapsed);
+	// Analytic integration keeps both position and velocity continuous when reversed.
+	m_motionVelocity = (m_motionVelocity - rate * slope * elapsed) * decay;
+	const double phase = target + (offset + slope * elapsed) * decay;
+	m_motionPhase = std::clamp(phase, 0.0, 1.0);
+	if (phase != m_motionPhase) m_motionVelocity = 0.0;
+	if (std::abs(m_motionPhase - target) < 0.003 && std::abs(m_motionVelocity) < 0.15) {
 		FinishMotion();
 		return;
 	}
@@ -1481,6 +1517,7 @@ void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 
 	m_state = MBS_HIDDEN;
 	m_motionPhase = 0.0;
+	m_motionVelocity = 0.0;
 	m_revealPx = -1;
 	m_manualClosing = false;
 	m_bOpenedByShortcut = false;
@@ -2040,6 +2077,7 @@ void CMediaBrowserWnd::ResetInteraction()
 	m_motionActive = false;
 	m_motionOpening = false;
 	m_motionPhase = 0.0;
+	m_motionVelocity = 0.0;
 	m_revealPx = -1;
 	m_closePointer = CPoint(-1, -1);
 }

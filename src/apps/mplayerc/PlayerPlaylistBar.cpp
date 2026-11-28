@@ -2335,10 +2335,33 @@ bool CPlayerPlaylistBar::QueueMediaBrowserFiles(const std::vector<CStringW>& fil
 	bool replace, bool next, const CStringW& start)
 {
 	if (files.empty()) return false;
-	if (replace || GetCurTab().type == PL_EXPLORER) SelectDefaultPlaylist();
-	if (replace) Empty();
-
+	// Replace only the browser-owned native tab; never clear a user's
+	// default or named playlist just because they browsed another video.
+	bool switched = false;
+	if (replace || GetCurTab().type == PL_EXPLORER) {
+		const CString filename = L"MediaBrowser.mpcpl";
+		auto tab = std::find_if(m_tabs.begin(), m_tabs.end(), [&](const tab_t& t) {
+			return t.type == PL_BASIC && t.mpcpl_fn.CompareNoCase(filename) == 0;
+		});
+		size_t index = static_cast<size_t>(std::distance(m_tabs.begin(), tab));
+		if (tab == m_tabs.end()) {
+			tab_t browserTab;
+			browserTab.type = PL_BASIC;
+			browserTab.name = L"Media Browser";
+			browserTab.mpcpl_fn = filename;
+			browserTab.id = GetNextId();
+			m_tabs.emplace_back(browserTab);
+			m_pls.emplace_back(DNew CPlaylist);
+		}
+		if (m_nCurPlayListIndex != index) {
+			curPlayList.m_nFocused_idx = TGetFocusedElement();
+			SavePlaylist();
+			m_nCurPlayListIndex = index;
+			switched = true;
+		}
+	}
 	auto& playlist = GetCurPlayList();
+	if (replace) playlist.RemoveAll();
 	POSITION after = next ? playlist.GetPos() : nullptr;
 	POSITION selected = nullptr;
 	for (const auto& path : files) {
@@ -2352,7 +2375,12 @@ bool CPlayerPlaylistBar::QueueMediaBrowserFiles(const std::vector<CStringW>& fil
 	}
 	if (replace) playlist.SetPos(selected ? selected : playlist.GetHeadPosition());
 	playlist.m_nFilesCount = -1;
-	Refresh();
+	if (switched) {
+		const HWND focus = ::GetFocus();
+		TSelectTab();
+		TEnsureVisible(m_nCurPlayListIndex);
+		if (::IsWindow(focus)) ::SetFocus(focus);
+	} else Refresh();
 	if (replace) EnsureVisible(playlist.GetPos());
 	SavePlaylist();
 	UpdateList();

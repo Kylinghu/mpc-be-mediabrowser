@@ -21,6 +21,7 @@
 #pragma once
 
 #include <memory>
+#include <atomic>
 #include <string>
 #include <vector>
 #include <set>
@@ -40,6 +41,8 @@ public:
 		uint64_t serial = 0;
 		std::wstring path;
 		std::set<std::wstring> videoExtensions;
+		bool background = false;
+		std::shared_ptr<std::atomic_bool> cancelled;
 	};
 	struct Result {
 		uint64_t node = 0;
@@ -59,6 +62,6 @@ public:
 private:
 	struct State;
 	std::shared_ptr<State> m_state;
-	static void Worker(std::shared_ptr<State> state);
+	static void Worker(std::shared_ptr<State> state, unsigned lane);
 	static Result Scan(const Request& request);
 };
