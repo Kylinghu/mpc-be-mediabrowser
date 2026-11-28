@@ -21,6 +21,7 @@
 #include "stdafx.h"
 #include "MainFrm.h"
 #include "MediaBrowserWnd.h"
+#include "MediaBrowserFileOps.h"
 
 #include <commctrl.h>
 #include <Shlwapi.h>
@@ -81,6 +82,7 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_NOTIFY(TVN_BEGINLABELEDIT, 1, OnTreeBeginLabelEdit)
 	ON_NOTIFY(TVN_ENDLABELEDIT, 1, OnTreeEndLabelEdit)
 	ON_MESSAGE(WM_SCAN_READY, OnScanReady)
+	ON_MESSAGE(WM_RENAME_READY, OnRenameReady)
 	ON_WM_CONTEXTMENU()
 END_MESSAGE_MAP()
 
@@ -117,6 +119,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	}
 
 	ResetInteraction();
+	m_bPinned = AfxGetAppSettings().bMediaBrowserPinned;
 	ScaleFonts();
 
 	if (!m_tree.Create(
@@ -135,7 +138,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 	m_currentPath.Empty();
 	if (m_pMainFrame->GetLoadState() == MLS_LOADED)
 		m_currentPath = m_pMainFrame->GetCurFileName();
-	m_locatePending = !m_currentPath.IsEmpty();
+	m_locatePending = AfxGetAppSettings().bMediaBrowserFollowPlayback && !m_currentPath.IsEmpty();
 	m_highlightDirty = true;
 	PopulateTree();
 
@@ -157,6 +160,9 @@ void CMediaBrowserWnd::OnDestroy()
 	m_highlighted.clear();
 	m_locateRetried.clear();
 	m_hint = nullptr;
+	m_renameNode = 0;
+	m_renameName.Empty();
+	m_selectAfterRefresh.Empty();
 	m_labelEditing = false;
 	m_menuActive = false;
 	StopMotion();
@@ -310,7 +316,7 @@ LRESULT CMediaBrowserWnd::OnScanReady(WPARAM, LPARAM)
 void CMediaBrowserWnd::ScheduleTreeUpdate()
 {
 	if (!m_treeUpdateArmed && IsDrawerVisible() && !m_motionActive
-			&& !m_menuActive && !m_labelEditing && (m_apply || !m_scanResults.empty())) {
+			&& !m_menuActive && !m_labelEditing && !m_fileOperationActive && (m_apply || !m_scanResults.empty())) {
 		m_treeUpdateArmed = SetTimer(TIMER_TREE_UPDATE, 10, nullptr) != 0;
 	}
 }
@@ -340,7 +346,7 @@ void CMediaBrowserWnd::FinishDirectory(HTREEITEM item, bool success)
 
 void CMediaBrowserWnd::ApplyTreeBatch()
 {
-	if (!IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing) {
+	if (!IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing || m_fileOperationActive) {
 		StopTreeUpdate();
 		return;
 	}
@@ -410,7 +416,13 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 				}
 			}
 			if (!child) child = InsertNode(entry.name.c_str(), JoinBrowserPath(folder, entry.name.c_str()), kind, item, job.after);
-			if (child) job.after = child;
+			if (child) {
+				job.after = child;
+				if (!m_selectAfterRefresh.IsEmpty() && m_nodes.at(child).path.CompareNoCase(m_selectAfterRefresh) == 0) {
+					m_tree.SelectItem(child);
+					m_selectAfterRefresh.Empty();
+				}
+			}
 			continue;
 		}
 		if (!job.existing.empty()) {
@@ -585,7 +597,8 @@ void CMediaBrowserWnd::OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	auto* notification = reinterpret_cast<NMTVDISPINFO*>(pNMHDR);
 	const auto it = m_nodes.find(notification->item.hItem);
-	m_labelEditing = it != m_nodes.end() && it->second.kind == NodeKind::Root;
+	m_labelEditing = !m_fileOperationActive && it != m_nodes.end()
+		&& (it->second.kind == NodeKind::Root || it->second.kind == NodeKind::Video);
 	*pResult = m_labelEditing ? FALSE : TRUE;
 }
 
@@ -604,6 +617,18 @@ void CMediaBrowserWnd::OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult)
 			s.SaveMediaBrowserRoots();
 			break;
 		}
+	} else if (notification->item.pszText && it != m_nodes.end() && it->second.kind == NodeKind::Video) {
+		// Do not perform shell operations or delete the edit control while
+		// processing TVN_ENDLABELEDIT. Defer using a stable node ID.
+		const CStringW name = notification->item.pszText;
+		if (!name.IsEmpty() && name != m_tree.GetItemText(notification->item.hItem)) {
+			m_renameNode = it->second.id;
+			m_renameName = name;
+			if (!PostMessageW(WM_RENAME_READY)) {
+				m_renameNode = 0;
+				m_renameName.Empty();
+			}
+		}
 	}
 	m_labelEditing = false;
 	if (m_highlightDirty && !m_motionActive && IsDrawerVisible()) UpdateHighlight();
@@ -611,9 +636,148 @@ void CMediaBrowserWnd::OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult)
 	RecheckAutoHide();
 }
 
+LRESULT CMediaBrowserWnd::OnRenameReady(WPARAM, LPARAM)
+{
+	const auto id = m_renameNode;
+	const CStringW name = m_renameName;
+	m_renameNode = 0;
+	m_renameName.Empty();
+	if (id && !name.IsEmpty()) ExecuteFileChange(id, name, false);
+	return 0;
+}
+
+void CMediaBrowserWnd::DeleteVideo(HTREEITEM item, bool playNext)
+{
+	const auto it = m_nodes.find(item);
+	if (it == m_nodes.end() || it->second.kind != NodeKind::Video) return;
+	ExecuteFileChange(it->second.id, CStringW(), playNext);
+}
+
+void CMediaBrowserWnd::InvalidateFolder(HTREEITEM item)
+{
+	auto it = m_nodes.find(item);
+	if (it == m_nodes.end() || it->second.kind == NodeKind::Video) return;
+	const uint64_t id = it->second.id;
+	m_model.Cancel(id);
+	it->second.serial = ++m_nextSerial;
+	it->second.state = LoadState::Unloaded;
+	m_scanResults.erase(std::remove_if(m_scanResults.begin(), m_scanResults.end(), [id](const auto& r) {
+		return r.node == id;
+	}), m_scanResults.end());
+	if (m_apply && m_apply->result.node == id) m_apply.reset();
+	if (m_playIntent && m_playIntent->parent == id) m_playIntent.reset();
+	if (IsDrawerVisible()) QueueScan(item);
+}
+
+void CMediaBrowserWnd::UpdateFileNodes(const CStringW& oldPath, const CStringW& newPath)
+{
+	std::vector<HTREEITEM> removed;
+	std::set<HTREEITEM> parents;
+	for (const auto& pair : m_nodes) {
+		if (pair.second.kind == NodeKind::Video && pair.second.path.CompareNoCase(oldPath) == 0) {
+			removed.push_back(pair.first);
+			parents.insert(m_tree.GetParentItem(pair.first));
+		}
+	}
+	// Invalidate before deleting handles that an incremental scan may have
+	// indexed. Never let a pre-operation result resurrect the old file.
+	for (auto parent : parents) InvalidateFolder(parent);
+	if (!newPath.IsEmpty()) m_selectAfterRefresh = newPath;
+	for (auto item : removed) if (m_nodes.count(item)) m_tree.DeleteItem(item);
+}
+
+void CMediaBrowserWnd::ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position)
+{
+	if (path.IsEmpty() || m_pMainFrame->GetLoadState() != MLS_CLOSED) return;
+	auto& playlist = m_pMainFrame->m_wndPlaylistBar;
+	if (playlist.GetCurFileName().CompareNoCase(path) != 0 && !playlist.SelectFileInPlaylist(path)) {
+		if (!playlist.QueueMediaBrowserFiles({path}, true, false, path)) return;
+	}
+	m_pMainFrame->OpenCurPlaylistItem(position);
+}
+
+void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, bool playNext)
+{
+	if (m_fileOperationActive) return;
+	const auto item = ItemById(id);
+	const auto it = m_nodes.find(item);
+	if (it == m_nodes.end() || it->second.kind != NodeKind::Video) return;
+	const CStringW path = it->second.path;
+	const bool deleting = newName.IsEmpty();
+	auto* frame = m_pMainFrame;
+	if (frame->GetLoadState() == MLS_LOADING || frame->GetLoadState() == MLS_CLOSING) {
+		::MessageBoxW(frame->m_hWnd, L"媒体正在打开或关闭，请在操作完成后重试。", L"媒体浏览器", MB_OK | MB_ICONINFORMATION);
+		return;
+	}
+	m_fileOperationActive = true;
+	StopTreeUpdate();
+	m_playIntent.reset();
+	const auto resume = [&]() {
+		m_fileOperationActive = false;
+		if (IsDrawerVisible()) {
+			if (m_highlightDirty) UpdateHighlight();
+			ScheduleTreeUpdate();
+			RecheckAutoHide();
+		}
+	};
+	if (deleting) {
+		CStringW message = L"将以下视频移入回收站？\n\n" + path;
+		if (playNext) message += L"\n\n如果正在播放此视频，成功后播放下一项。";
+		if (::MessageBoxW(frame->m_hWnd, message, L"媒体浏览器", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+			resume();
+			return;
+		}
+	}
+	// Capture the intended sibling before changing the tree, without probing
+	// media or recursively enumerating directories on the UI thread.
+	CStringW sibling;
+	if (deleting && playNext) {
+		for (auto next = m_tree.GetNextSiblingItem(item); next; next = m_tree.GetNextSiblingItem(next)) {
+			const auto n = m_nodes.find(next);
+			if (n != m_nodes.end() && n->second.kind == NodeKind::Video) {
+				sibling = n->second.path;
+				break;
+			}
+		}
+	}
+	const bool current = frame->GetLoadState() == MLS_LOADED
+		&& (NormalizeBrowserPath(frame->GetCurFileName()).CompareNoCase(path) == 0
+			|| NormalizeBrowserPath(frame->m_wndPlaylistBar.GetCurFileName()).CompareNoCase(path) == 0);
+	const REFERENCE_TIME position = current ? frame->GetPos() : INVALID_TIME;
+	if (current) frame->CloseMedia();
+	if (current && frame->GetLoadState() != MLS_CLOSED) {
+		resume();
+		return;
+	}
+
+	CStringW destination;
+	const auto result = deleting ? MediaBrowserFileOps::RecycleVideo(frame->m_hWnd, path)
+		: MediaBrowserFileOps::RenameVideo(path, newName, destination);
+	if (!result.ok()) {
+		if (current) ReopenBrowserFile(path, position);
+		if (!result.cancelled) {
+			CStringW error;
+			error.Format(L"文件操作未完成（0x%08lX）。\n\n%s\n\n不会继续修改播放列表。", static_cast<unsigned long>(result.hr), path.GetString());
+			::MessageBoxW(frame->m_hWnd, error, L"媒体浏览器", MB_OK | MB_ICONERROR);
+		}
+		resume();
+		return;
+	}
+
+	// Disk is authoritative; only now update playlist and invalidate cached
+	// nodes. A failed/cancelled operation never removes a playlist entry.
+	const CStringW successor = frame->m_wndPlaylistBar.ApplyMediaBrowserFileChange(path, destination, current && playNext);
+	UpdateFileNodes(path, destination);
+	if (current) {
+		if (!deleting) ReopenBrowserFile(destination, position);
+		else if (playNext) ReopenBrowserFile(successor.IsEmpty() ? sibling : successor, INVALID_TIME);
+	}
+	resume();
+}
+
 void CMediaBrowserWnd::QueuePlayback(const std::vector<CStringW>& files, PlayMode mode, const CStringW& start)
 {
-	if (files.empty()) return;
+	if (files.empty() || m_fileOperationActive) return;
 	const bool replace = mode != PlayMode::Next && mode != PlayMode::Append;
 	if (m_pMainFrame->m_wndPlaylistBar.QueueMediaBrowserFiles(files, replace, mode == PlayMode::Next, start) && replace)
 		m_pMainFrame->OpenCurPlaylistItem();
@@ -724,9 +888,9 @@ void CMediaBrowserWnd::OnPlaybackChanged(const CStringW& path)
 	if (current.CompareNoCase(m_currentPath) == 0) return;
 	m_currentPath = current;
 	m_highlightDirty = true;
-	m_locatePending = !current.IsEmpty();
+	m_locatePending = AfxGetAppSettings().bMediaBrowserFollowPlayback && !current.IsEmpty();
 	m_locateRetried.clear();
-	if (IsDrawerVisible() && !m_motionActive && !m_menuActive && !m_labelEditing) {
+	if (IsDrawerVisible() && !m_motionActive && !m_menuActive && !m_labelEditing && !m_fileOperationActive) {
 		UpdateHighlight();
 		if (m_locatePending) ContinueLocate();
 	}
@@ -758,7 +922,7 @@ void CMediaBrowserWnd::LocateCurrent()
 
 void CMediaBrowserWnd::ContinueLocate()
 {
-	if (!m_locatePending || !IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing) return;
+	if (!m_locatePending || !IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing || m_fileOperationActive) return;
 	HTREEITEM item = nullptr;
 	int longest = 0;
 	for (auto root = m_tree.GetRootItem(); root; root = m_tree.GetNextSiblingItem(root)) {
@@ -847,6 +1011,20 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 		menu.AppendMenuW(MF_STRING, 9, L"移除根目录入口");
 	}
 	if (node) menu.AppendMenuW(MF_STRING, 15, L"在资源管理器中打开");
+	if (video) {
+		menu.AppendMenuW(MF_SEPARATOR);
+		menu.AppendMenuW(MF_STRING, 16, L"重命名文件（F2）");
+		menu.AppendMenuW(MF_STRING, 17, L"移入回收站（Delete）");
+		menu.AppendMenuW(MF_STRING, 18, L"移入回收站并播放下一项");
+	}
+	CMenu options;
+	options.CreatePopupMenu();
+	const auto& settings = AfxGetAppSettings();
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserFollowPlayback ? MF_CHECKED : 0), 19, L"自动跟随当前播放文件");
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserAnimate ? MF_CHECKED : 0), 20, L"滑动动画");
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserHover ? MF_CHECKED : 0), 21, L"鼠标触边自动展开");
+	options.AppendMenuW(MF_STRING | (m_bPinned ? MF_CHECKED : 0), 22, L"固定抽屉");
+	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.Detach()), L"浏览器设置");
 	m_menuActive = true;
 	m_pMainFrame->SetColorMenu(menu);
 	const UINT cmd = menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD, point.x, point.y, this);
@@ -871,6 +1049,35 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 		case 12: PlayNode(item, PlayMode::Folder); break;
 		case 13: PlayNode(item, PlayMode::Next); break;
 		case 14: PlayNode(item, PlayMode::Append); break;
+		case 16: if (video) m_tree.EditLabel(item); break;
+		case 17: if (video) DeleteVideo(item, false); break;
+		case 18: if (video) DeleteVideo(item, true); break;
+		case 19: {
+			auto& s = AfxGetAppSettings();
+			s.bMediaBrowserFollowPlayback = !s.bMediaBrowserFollowPlayback;
+			if (!s.bMediaBrowserFollowPlayback) m_locatePending = false;
+			else LocateCurrent();
+			s.SaveMediaBrowserRoots();
+			break;
+		}
+		case 20: {
+			auto& s = AfxGetAppSettings();
+			s.bMediaBrowserAnimate = !s.bMediaBrowserAnimate;
+			s.SaveMediaBrowserRoots();
+			break;
+		}
+		case 21: {
+			auto& s = AfxGetAppSettings();
+			s.bMediaBrowserHover = !s.bMediaBrowserHover;
+			s.SaveMediaBrowserRoots();
+			break;
+		}
+		case 22:
+			m_bPinned = !m_bPinned;
+			AfxGetAppSettings().bMediaBrowserPinned = m_bPinned;
+			AfxGetProfile().WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_PINNED, m_bPinned);
+			Invalidate(FALSE);
+			break;
 		case 15:
 			if (video) {
 				const CStringW args = L"/select,\"" + path + L"\"";
@@ -1100,7 +1307,7 @@ void CMediaBrowserWnd::StartMotion(bool opening)
 
 	BOOL animate = TRUE;
 	::SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
-	if (!animate || !ApplyMotionFrame()) {
+	if (!animate || !AfxGetAppSettings().bMediaBrowserAnimate || !ApplyMotionFrame()) {
 		FinishMotion();
 		return;
 	}
@@ -1166,7 +1373,7 @@ bool CMediaBrowserWnd::IsMouseCapturedInDrawer() const
 
 bool CMediaBrowserWnd::IsAutoHideFrozen() const
 {
-	return m_bPinned || m_bInteractionLocked || m_menuActive || m_labelEditing || IsMouseCapturedInDrawer();
+	return m_bPinned || m_bInteractionLocked || m_menuActive || m_labelEditing || m_fileOperationActive || IsMouseCapturedInDrawer();
 }
 
 void CMediaBrowserWnd::StartOneShotTimer(const UINT_PTR timerId, const DWORD delayMs)
@@ -1200,6 +1407,7 @@ void CMediaBrowserWnd::DisarmTimers()
 
 void CMediaBrowserWnd::RequestShow()
 {
+	if (!AfxGetAppSettings().bMediaBrowserHover || m_fileOperationActive) return;
 	if (!m_pMainFrame->CanShowMediaBrowser() || ::GetCapture()) {
 		MbTrace(L"RequestShow rejected");
 		return;
@@ -1600,10 +1808,19 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 
 BOOL CMediaBrowserWnd::PreTranslateMessage(MSG* pMsg)
 {
-	if (m_labelEditing) return CWnd::PreTranslateMessage(pMsg);
+	if (m_labelEditing || m_fileOperationActive) return CWnd::PreTranslateMessage(pMsg);
 	if (pMsg->message == WM_KEYDOWN && IsDrawerVisible()) {
 		if (pMsg->wParam == VK_F5) {
 			RefreshTree();
+			return TRUE;
+		}
+		if (pMsg->hwnd == m_tree.m_hWnd && (pMsg->wParam == VK_F2 || pMsg->wParam == VK_DELETE)) {
+			const auto item = m_tree.GetSelectedItem();
+			const auto it = m_nodes.find(item);
+			if (it != m_nodes.end()) {
+				if (pMsg->wParam == VK_F2 && (it->second.kind == NodeKind::Root || it->second.kind == NodeKind::Video)) m_tree.EditLabel(item);
+				else if (pMsg->wParam == VK_DELETE && it->second.kind == NodeKind::Video) DeleteVideo(item, false);
+			}
 			return TRUE;
 		}
 		if (pMsg->wParam == VK_RETURN && (pMsg->hwnd == m_tree.m_hWnd)) {
@@ -1663,6 +1880,8 @@ void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 	if (r_Refresh.PtInRect(point)) { RefreshTree(true); return; }
 	if (r_Pin.PtInRect(point)) {
 		m_bPinned = !m_bPinned;
+		AfxGetAppSettings().bMediaBrowserPinned = m_bPinned;
+		AfxGetProfile().WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_PINNED, m_bPinned);
 		Invalidate();
 		RecheckAutoHide();
 		return;
