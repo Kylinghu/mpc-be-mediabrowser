@@ -46,14 +46,16 @@ CMediaBrowserModel::~CMediaBrowserModel()
 void CMediaBrowserModel::Start(HWND target, UINT message)
 {
 	Stop();
-	m_state = std::make_shared<State>();
+	if (!m_state) m_state = std::make_shared<State>();
+	std::lock_guard<std::mutex> lock(m_state->mutex);
 	m_state->target = target;
 	m_state->message = message;
+	m_state->stopped = false;
 }
 
 void CMediaBrowserModel::Stop()
 {
-	auto state = std::move(m_state);
+	auto state = m_state;
 	if (!state) return;
 	std::lock_guard<std::mutex> lock(state->mutex);
 	state->stopped = true;
@@ -71,7 +73,7 @@ bool CMediaBrowserModel::Submit(Request request)
 	std::lock_guard<std::mutex> lock(state->mutex);
 	if (state->stopped) return false;
 	state->jobs.push_back(std::move(request));
-	if (state->workers < 2 && state->workers < state->jobs.size() + 1) {
+	if (state->workers < 2) {
 		++state->workers;
 		try {
 			std::thread(&CMediaBrowserModel::Worker, state).detach();
