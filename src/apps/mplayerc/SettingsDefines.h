@@ -374,6 +374,7 @@
 #define IDS_RS_MEDIABROWSER_FOLLOW			L"MediaBrowserFollowPlayback"
 #define IDS_RS_MEDIABROWSER_ANIMATE			L"MediaBrowserAnimate"
 #define IDS_RS_MEDIABROWSER_HOVER			L"MediaBrowserHover"
+#define IDS_RS_MEDIABROWSER_RENAMESUBS		L"MediaBrowserRenameSubtitles"
 
 #define IDS_RS_DLGPROPX						L"DlgPropX"
 #define IDS_RS_DLGPROPY						L"DlgPropY"

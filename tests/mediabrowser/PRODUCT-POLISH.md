@@ -13,3 +13,7 @@ Local checks: build Release x64 and run tests/mediabrowser/gui_step1_check.py --
 ## Native UI and cached filtering
 
 Added a native filter edit and result list, generic shell file-type icons, 24-DIP rows, double-buffered tree and a locate button. Filter searches only already loaded paths, with a 1,000-result presentation limit, and Enter/double click uses the same native queue. Ctrl+F focuses the filter when the drawer has focus; Esc clears it. The tree retains its original state when filtering. Test filter typing, focus, wheel isolation, clearing, removal/rename during search and DPI. Long-path recycle attempts extended path handling but Shell support still needs Windows validation.
+
+## File commands
+
+Explicit rename/recycle now dispatch to a detached, session-scoped worker. Shell recycle is initialized in an STA on that worker; UI receives a completion, updates the native playlist only on success, and only restores playback if no later native command intervened. A short active-only completion timer handles missed wakeups. Rename validates before closing media, and the default-on subtitle setting matches exact stems and conventional language/role suffixes, excluding arbitrary prefix matches and ambiguous ownership. Destination conflicts are checked before moves; subtitle moves are rolled back if a later move fails, and incomplete rollback is reported. Delete still recycles only the video. Test cancel, occupied target, Unicode, sidecar pair, current-file rename, navigation during operation and shutdown. Native Windows behavior remains untested here.

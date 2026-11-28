@@ -790,6 +790,7 @@ void CAppSettings::ResetSettings()
 	bMediaBrowserFollowPlayback = true;
 	bMediaBrowserAnimate = true;
 	bMediaBrowserHover = true;
+	bMediaBrowserRenameSubtitles = true;
 
 	// Save analog capture settings
 	iDefaultCaptureDevice = 0;
@@ -1498,6 +1499,7 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_FOLLOW, bMediaBrowserFollowPlayback);
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ANIMATE, bMediaBrowserAnimate);
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_HOVER, bMediaBrowserHover);
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_RENAMESUBS, bMediaBrowserRenameSubtitles);
 	iToolbarSize -= iToolbarSize % 4;
 
 	// Save analog capture settings
@@ -1634,6 +1636,7 @@ void CAppSettings::SaveMediaBrowserRoots()
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_FOLLOW, bMediaBrowserFollowPlayback);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ANIMATE, bMediaBrowserAnimate);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_HOVER, bMediaBrowserHover);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_RENAMESUBS, bMediaBrowserRenameSubtitles);
 }
 
 void CAppSettings::SaveSettings()

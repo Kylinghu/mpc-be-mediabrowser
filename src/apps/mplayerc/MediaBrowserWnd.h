@@ -24,6 +24,7 @@
 #include <map>
 #include <deque>
 #include "MediaBrowserModel.h"
+#include "MediaBrowserFileOps.h"
 
 class CMainFrame;
 
@@ -45,6 +46,7 @@ private:
 		TIMER_MOTION = 3,  // armed only during a transition
 		TIMER_TREE_UPDATE = 4, // armed only while applying a result
 		TIMER_FILTER = 5,
+		TIMER_FILE_RESULT = 6,
 	};
 
 	enum BrowserState {
@@ -130,6 +132,7 @@ private:
 
 	static constexpr UINT WM_SCAN_READY = WM_APP + 0x511;
 	static constexpr UINT WM_RENAME_READY = WM_APP + 0x512;
+	static constexpr UINT WM_FILE_READY = WM_APP + 0x513;
 	CMediaBrowserModel m_model;
 	std::map<HTREEITEM, Node> m_nodes;
 	std::map<uint64_t, HTREEITEM> m_nodeItems;
@@ -144,6 +147,15 @@ private:
 	bool m_menuActive = false;
 	bool m_labelEditing = false;
 	bool m_fileOperationActive = false;
+	struct FileChange {
+		CStringW path, sibling;
+		REFERENCE_TIME position = INVALID_TIME;
+		uint64_t playbackGeneration = 0;
+		bool current = false, deleting = false, playNext = false;
+	};
+	MediaBrowserFileOps::Worker m_fileWorker;
+	std::unique_ptr<FileChange> m_fileChange;
+	uint64_t m_playbackGeneration = 0;
 	uint64_t m_renameNode = 0;
 	CStringW m_renameName;
 	CStringW m_selectAfterRefresh;
@@ -208,6 +220,8 @@ private:
 	void RemoveRoot(HTREEITEM item);
 	void DeleteVideo(HTREEITEM item, bool playNext);
 	void ExecuteFileChange(uint64_t id, const CStringW& newName, bool playNext);
+	void FinishFileChange();
+	void EndFileChange();
 	void InvalidateFolder(HTREEITEM item);
 	void ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position);
 	void UpdateFileNodes(const CStringW& oldPath, const CStringW& newPath);
@@ -249,7 +263,7 @@ public:
 	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
 	void OnPlaybackChanged(const CStringW& path);
-	void CancelPendingPlayback() { m_playIntent.reset(); }
+	void CancelPendingPlayback() { m_playIntent.reset(); ++m_playbackGeneration; }
 	bool IsFileOperationActive() const { return m_fileOperationActive; }
 	bool IsEditingRootLabel() const { return m_labelEditing; }
 	bool IsSearchInputWindow(HWND hwnd) const { return hwnd && hwnd == m_search.GetSafeHwnd(); }
@@ -287,6 +301,7 @@ protected:
 	afx_msg void OnTreeDblclk(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg LRESULT OnScanReady(WPARAM, LPARAM);
 	afx_msg LRESULT OnRenameReady(WPARAM, LPARAM);
+	afx_msg LRESULT OnFileReady(WPARAM, LPARAM);
 	afx_msg void OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);

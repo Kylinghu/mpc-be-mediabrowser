@@ -744,6 +744,7 @@ public:
 	bool bMediaBrowserFollowPlayback = true;
 	bool bMediaBrowserAnimate = true;
 	bool bMediaBrowserHover = true;
+	bool bMediaBrowserRenameSubtitles = true;
 
 	// OSD
 	union {

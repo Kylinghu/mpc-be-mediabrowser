@@ -23,6 +23,10 @@
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <Shlwapi.h>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include <algorithm>
 
 namespace {
 	CStringW LongPath(const CStringW& path)
@@ -111,7 +115,8 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RecycleVideo(HWND owner, const 
 	// Network shares and removable media do not reliably provide a recycle
 	// bin. Do not silently convert this command to a permanent deletion.
 	WCHAR volume[MAX_PATH]{};
-	if (!::GetVolumePathNameW(LongPath(path), volume, _countof(volume)))
+	if (!::GetVolumePathNameW(path, volume, _countof(volume))
+			&& !::GetVolumePathNameW(LongPath(path), volume, _countof(volume)))
 		return {HRESULT_FROM_WIN32(::GetLastError()), false};
 	if (::GetDriveTypeW(volume) != DRIVE_FIXED) return {HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), false};
 	SHQUERYRBINFO info{};
@@ -149,24 +154,210 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RecycleVideo(HWND owner, const 
 	return {status->recycled ? S_OK : E_FAIL, false};
 }
 
-MediaBrowserFileOps::Result MediaBrowserFileOps::RenameVideo(
-	const CStringW& path, const CStringW& newName, CStringW& destination)
+bool MediaBrowserFileOps::ValidRename(const CStringW& path, const CStringW& newName)
 {
-	destination.Empty();
-	if (!ValidName(newName)) return {HRESULT_FROM_WIN32(ERROR_INVALID_NAME), false};
+	if (!ValidName(newName)) return false;
 	const int slash = path.ReverseFind(L'\\');
-	if (slash < 0) return {E_INVALIDARG, false};
+	if (slash < 0) return false;
 	const CStringW oldName = path.Mid(slash + 1);
 	const int oldDot = oldName.ReverseFind(L'.');
 	const int newDot = newName.ReverseFind(L'.');
-	if (oldDot < 0 || newDot < 0 || oldName.Mid(oldDot).CompareNoCase(newName.Mid(newDot)) != 0)
-		return {HRESULT_FROM_WIN32(ERROR_INVALID_NAME), false};
-	destination = path.Left(slash + 1) + newName;
-	if (path == destination) return {S_OK, false};
+	return oldDot > 0 && newDot > 0 && oldName.Mid(oldDot).CompareNoCase(newName.Mid(newDot)) == 0;
+}
+
+namespace {
+	using RenamePair = std::pair<CStringW, CStringW>;
+
+	// Only exact basenames and conventional language/role qualifiers. Do
+	// not rename arbitrary prefix matches such as Episode01-extra.srt.
+	bool SubtitleQualifier(CStringW suffix)
+	{
+		if (suffix.IsEmpty()) return true;
+		if (suffix[0] != L'.') return false;
+		suffix = suffix.Mid(1);
+		int pos = 0;
+		while (pos >= 0) {
+			CStringW token = suffix.Tokenize(L".", pos);
+			token.MakeLower();
+			if (token.IsEmpty()) return false;
+			if (token == L"forced" || token == L"default" || token == L"sdh" || token == L"hi"
+					|| token == L"cc" || token == L"chs" || token == L"cht") continue;
+			// BCP-47-style language plus optional region/script (en, zh-CN,
+			// zh-Hans, eng). Delimiters and length are intentionally narrow.
+			const int dash = token.Find(L'-');
+			const auto lang = dash < 0 ? token : token.Left(dash);
+			if (lang.GetLength() < 2 || lang.GetLength() > 3) return false;
+			for (int i = 0; i < lang.GetLength(); ++i) if (lang[i] < L'a' || lang[i] > L'z') return false;
+			if (dash >= 0) {
+				const auto region = token.Mid(dash + 1);
+				if (region.GetLength() < 2 || region.GetLength() > 4) return false;
+				for (int i = 0; i < region.GetLength(); ++i)
+					if (region[i] < L'a' || region[i] > L'z') return false;
+			}
+		}
+		return true;
+	}
+
+	bool SubtitleExt(const CStringW& ext)
+	{
+		for (LPCWSTR known : {L".ass", L".srt", L".ssa", L".sub", L".idx", L".vtt", L".sup", L".smi", L".sami"})
+			if (ext.CompareNoCase(known) == 0) return true;
+		return false;
+	}
+
+	HRESULT CollectSubtitles(const CStringW& path, const CStringW& newName, std::vector<RenamePair>& pairs)
+	{
+		const int slash = path.ReverseFind(L'\\');
+		const CStringW folder = path.Left(slash + 1);
+		const CStringW oldName = path.Mid(slash + 1);
+		const CStringW stem = oldName.Left(oldName.ReverseFind(L'.'));
+		const CStringW newStem = newName.Left(newName.ReverseFind(L'.'));
+		WIN32_FIND_DATAW data{};
+		HANDLE find = ::FindFirstFileExW(LongPath(folder + L"*"), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+		if (find == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(::GetLastError());
+		struct Guard { HANDLE handle; ~Guard() { ::FindClose(handle); } } guard{find};
+		std::vector<CStringW> candidates, otherStems;
+		do {
+			if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+			const CStringW filename = data.cFileName;
+			const int dot = filename.ReverseFind(L'.');
+			if (dot <= 0) continue;
+			const CStringW base = filename.Left(dot);
+			if (!SubtitleExt(filename.Mid(dot))) {
+				if (filename.CompareNoCase(oldName) != 0) otherStems.push_back(base);
+				continue;
+			}
+			if (base.Left(stem.GetLength()).CompareNoCase(stem) == 0
+					&& SubtitleQualifier(base.Mid(stem.GetLength()))) candidates.push_back(filename);
+		} while (::FindNextFileW(find, &data));
+		const DWORD error = ::GetLastError();
+		if (error != ERROR_NO_MORE_FILES) return HRESULT_FROM_WIN32(error);
+		for (const auto& filename : candidates) {
+			const auto base = filename.Left(filename.ReverseFind(L'.'));
+			// If another file owns this basename, leave it untouched. This is
+			// conservative for two media versions sharing the same subtitles.
+			if (std::any_of(otherStems.begin(), otherStems.end(), [&](const CStringW& other) {
+				return other.CompareNoCase(base) == 0 || other.CompareNoCase(stem) == 0;
+			})) continue;
+			pairs.emplace_back(folder + filename, folder + newStem + filename.Mid(stem.GetLength()));
+		}
+		return S_OK;
+	}
+}
+
+MediaBrowserFileOps::Result MediaBrowserFileOps::RenameVideo(
+	const CStringW& path, const CStringW& newName, CStringW& destination, bool renameSubtitles)
+{
+	destination.Empty();
+	if (!ValidRename(path, newName)) return {HRESULT_FROM_WIN32(ERROR_INVALID_NAME), false};
+	const int slash = path.ReverseFind(L'\\');
+	const CStringW target = path.Left(slash + 1) + newName;
+	if (path == target) { destination = target; return {S_OK, false}; }
 	const HRESULT hr = CheckFile(path);
 	if (FAILED(hr)) return {hr, false};
-	// No overwrite, no copy/delete fallback, and no implicit extension change.
-	if (!::MoveFileExW(LongPath(path), LongPath(destination), 0))
-		return {HRESULT_FROM_WIN32(::GetLastError()), false};
+
+	std::vector<RenamePair> pairs;
+	if (renameSubtitles) {
+		const HRESULT collect = CollectSubtitles(path, newName, pairs);
+		if (FAILED(collect)) return {collect, false};
+	}
+	// Move the actual video last. If a subtitle operation fails the video
+	// remains at its original path, and completed sidecars are rolled back.
+	pairs.emplace_back(path, target);
+	for (const auto& pair : pairs) {
+		if (pair.first.CompareNoCase(pair.second) == 0) continue;
+		const DWORD attr = ::GetFileAttributesW(LongPath(pair.second));
+		if (attr != INVALID_FILE_ATTRIBUTES) return {HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), false};
+	}
+	size_t moved = 0;
+	for (; moved < pairs.size(); ++moved) {
+		const auto& pair = pairs[moved];
+		if (pair.first == pair.second) continue;
+		if (!::MoveFileExW(LongPath(pair.first), LongPath(pair.second), 0)) {
+			const HRESULT error = HRESULT_FROM_WIN32(::GetLastError());
+			bool rollbackIncomplete = false;
+			while (moved) {
+				const auto& done = pairs[--moved];
+				if (done.first != done.second && !::MoveFileExW(LongPath(done.second), LongPath(done.first), 0))
+					rollbackIncomplete = true;
+			}
+			return {error, false, rollbackIncomplete};
+		}
+	}
+	destination = target;
 	return {S_OK, false};
+}
+
+struct MediaBrowserFileOps::Worker::State {
+	std::mutex mutex;
+	HWND target = nullptr;
+	UINT message = 0;
+	bool stopped = false;
+	bool active = false;
+	std::optional<Completion> result;
+};
+
+MediaBrowserFileOps::Worker::~Worker() { Stop(); }
+
+void MediaBrowserFileOps::Worker::Start(HWND target, UINT message)
+{
+	Stop();
+	m_state = std::make_shared<State>();
+	m_state->target = target;
+	m_state->message = message;
+}
+
+void MediaBrowserFileOps::Worker::Stop()
+{
+	auto state = m_state;
+	if (!state) return;
+	std::lock_guard<std::mutex> lock(state->mutex);
+	state->stopped = true;
+	state->target = nullptr;
+	state->result.reset();
+}
+
+bool MediaBrowserFileOps::Worker::Submit(HWND owner, CStringW path, CStringW name, bool renameSubtitles)
+{
+	auto state = m_state;
+	if (!state) return false;
+	std::lock_guard<std::mutex> lock(state->mutex);
+	if (state->stopped || state->active) return false;
+	state->active = true;
+	try {
+		std::thread([state, owner, path = std::move(path), name = std::move(name), renameSubtitles]() {
+			Completion completion;
+			const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+			try {
+				if (name.IsEmpty()) {
+					completion.result = SUCCEEDED(com) ? RecycleVideo(owner, path) : Result{com, false};
+				} else {
+					completion.result = RenameVideo(path, name, completion.destination, renameSubtitles);
+				}
+			} catch (...) {
+				completion.result = {E_FAIL, false};
+			}
+			if (SUCCEEDED(com)) ::CoUninitialize();
+			std::lock_guard<std::mutex> resultLock(state->mutex);
+			state->active = false;
+			if (!state->stopped) {
+				state->result = std::move(completion);
+				::PostMessageW(state->target, state->message, 0, 0);
+			}
+		}).detach();
+	} catch (...) {
+		state->active = false;
+		return false;
+	}
+	return true;
+}
+
+std::optional<MediaBrowserFileOps::Completion> MediaBrowserFileOps::Worker::TakeResult()
+{
+	auto state = m_state;
+	if (!state) return {};
+	std::lock_guard<std::mutex> lock(state->mutex);
+	auto result = std::move(state->result);
+	state->result.reset();
+	return result;
 }
