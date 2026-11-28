@@ -111,7 +111,7 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RecycleVideo(HWND owner, const 
 	// Network shares and removable media do not reliably provide a recycle
 	// bin. Do not silently convert this command to a permanent deletion.
 	WCHAR volume[MAX_PATH]{};
-	if (!::GetVolumePathNameW(path, volume, _countof(volume)))
+	if (!::GetVolumePathNameW(LongPath(path), volume, _countof(volume)))
 		return {HRESULT_FROM_WIN32(::GetLastError()), false};
 	if (::GetDriveTypeW(volume) != DRIVE_FIXED) return {HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), false};
 	SHQUERYRBINFO info{};
@@ -121,6 +121,8 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RecycleVideo(HWND owner, const 
 
 	CComPtr<IShellItem> item;
 	hr = ::SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item));
+	if (FAILED(hr) && path.GetLength() >= MAX_PATH)
+		hr = ::SHCreateItemFromParsingName(LongPath(path), nullptr, IID_PPV_ARGS(&item));
 	if (FAILED(hr)) return {hr, false};
 	CComPtr<IFileOperation> op;
 	hr = op.CoCreateInstance(CLSID_FileOperation);

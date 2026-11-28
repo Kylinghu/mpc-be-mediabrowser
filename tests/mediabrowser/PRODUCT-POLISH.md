@@ -9,3 +9,7 @@ Implemented on the existing Windows/MFC native drawer:
 - Window-session lifetime checks around modal interactions; feature disable is unavailable during synchronous file operations.
 
 Local checks: build Release x64 and run tests/mediabrowser/gui_step1_check.py --playback --stress. Additionally verify two disconnected UNC roots do not delay a local root, rapid direction reversal, default playlist preservation, and slow-folder play followed by native open. File-operation worker, deeper class extraction, search, UI polish, subtitle renaming, filesystem watch, history and browsing persistence remain follow-up work. No Windows build or GUI test was run in the remote edit environment.
+
+## Native UI and cached filtering
+
+Added a native filter edit and result list, generic shell file-type icons, 24-DIP rows, double-buffered tree and a locate button. Filter searches only already loaded paths, with a 1,000-result presentation limit, and Enter/double click uses the same native queue. Ctrl+F focuses the filter when the drawer has focus; Esc clears it. The tree retains its original state when filtering. Test filter typing, focus, wheel isolation, clearing, removal/rename during search and DPI. Long-path recycle attempts extended path handling but Shell support still needs Windows validation.

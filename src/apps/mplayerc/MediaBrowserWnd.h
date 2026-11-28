@@ -44,6 +44,7 @@ private:
 		TIMER_HIDE = 2,
 		TIMER_MOTION = 3,  // armed only during a transition
 		TIMER_TREE_UPDATE = 4, // armed only while applying a result
+		TIMER_FILTER = 5,
 	};
 
 	enum BrowserState {
@@ -62,7 +63,7 @@ private:
 	static constexpr double CLOSE_RATE = 46.0;
 	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
-	static constexpr int    HEADER_DIP = 32;     // top bar height
+	static constexpr int    HEADER_DIP = 38;     // top bar height
 	static constexpr int    MIN_WIDTH_DIP = 220;
 	static constexpr int    MAX_WIDTH_DIP = 600;
 
@@ -93,6 +94,13 @@ private:
 	CRect m_anchorRect = { 0, 0, 0, 0 };         // m_wndView rect in screen coordinates
 
 	CTreeCtrl m_tree;
+	CEdit m_search;
+	CListBox m_searchResults;
+	CBrush m_searchBrush;
+	CImageList m_icons;
+	bool m_searchDirty = false;
+	bool m_filterActive = false;
+	std::vector<uint64_t> m_searchIds;
 	CFont m_font;
 	enum class NodeKind { Root, Folder, Video };
 	enum class LoadState { Unloaded, Loading, Loaded, Failed };
@@ -151,12 +159,16 @@ private:
 	void UpdateButtonHover(CPoint point);
 	CRect r_Add = { 0, 0, 0, 0 };
 	CRect r_Refresh = { 0, 0, 0, 0 };
+	CRect r_Locate = { 0, 0, 0, 0 };
 	CRect r_Pin = { 0, 0, 0, 0 };
 	CRect r_Close = { 0, 0, 0, 0 };
 
 	int CalcDisplayWidth() const;                // unified width clamp (pixels)
 	void CalcTopBarRects();
 	void LayoutChildren();
+	void ScheduleFilter();
+	void ApplyFilter();
+	void InitTreeIcons();
 
 	void StartOneShotTimer(const UINT_PTR timerId, const DWORD delayMs);
 	bool TimerExpired(const UINT_PTR timerId) const;
@@ -240,6 +252,7 @@ public:
 	void CancelPendingPlayback() { m_playIntent.reset(); }
 	bool IsFileOperationActive() const { return m_fileOperationActive; }
 	bool IsEditingRootLabel() const { return m_labelEditing; }
+	bool IsSearchInputWindow(HWND hwnd) const { return hwnd && hwnd == m_search.GetSafeHwnd(); }
 	bool OwnsKeyboardWindow(HWND hwnd) const { return ::IsWindow(m_hWnd) && (hwnd == m_hWnd || ::IsChild(m_hWnd, hwnd)); }
 	BOOL HandleBrowserKey(MSG* msg);
 
@@ -256,6 +269,10 @@ protected:
 	afx_msg void OnDestroy();
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 	afx_msg void OnPaint();
+	afx_msg HBRUSH OnCtlColor(CDC* dc, CWnd* wnd, UINT type);
+	afx_msg void OnSearchChange();
+	afx_msg void OnSearchPlay();
+	afx_msg void OnTreeCustomDraw(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg BOOL OnEraseBkgnd(CDC* pDC);
 	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
 	afx_msg void OnMouseLeave();

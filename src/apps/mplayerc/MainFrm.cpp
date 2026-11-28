@@ -1330,6 +1330,7 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 	if (m_wndMediaBrowser.OwnsKeyboardWindow(pMsg->hwnd)) {
 		if (m_wndMediaBrowser.IsEditingRootLabel()) return FALSE;
 		if (m_wndMediaBrowser.HandleBrowserKey(pMsg)) return TRUE;
+		if (m_wndMediaBrowser.IsSearchInputWindow(pMsg->hwnd)) return FALSE;
 	}
 	if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_ESCAPE
 			&& m_wndMediaBrowser.IsDrawerVisible() && !m_wndMediaBrowser.IsEditingRootLabel()) {

@@ -67,6 +67,10 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_WM_DESTROY()
 	ON_WM_TIMER()
 	ON_WM_PAINT()
+	ON_WM_CTLCOLOR()
+	ON_EN_CHANGE(2, OnSearchChange)
+	ON_LBN_DBLCLK(3, OnSearchPlay)
+	ON_NOTIFY(NM_CUSTOMDRAW, 1, OnTreeCustomDraw)
 	ON_WM_ERASEBKGND()
 	ON_WM_MOUSEMOVE()
 	ON_WM_MOUSELEAVE()
@@ -132,6 +136,18 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 		return -1;
 	}
 	m_tree.SetFont(&m_font);
+	m_tree.SetItemHeight(m_pMainFrame->ScaleY(24));
+	TreeView_SetExtendedStyle(m_tree.m_hWnd, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
+	InitTreeIcons();
+	if (!m_search.Create(WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, CRect(0,0,0,0), this, 2)
+			|| !m_searchResults.Create(WS_CHILD | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+				CRect(0,0,0,0), this, 3)) return -1;
+	m_search.SetFont(&m_font);
+	m_searchResults.SetFont(&m_font);
+	m_search.SendMessageW(EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"筛选已加载视频…"));
+	m_searchDirty = false;
+	m_filterActive = false;
+	m_searchIds.clear();
 
 	const CAppSettings& s = AfxGetAppSettings();
 	m_savedWidthDIP = std::clamp(s.iMediaBrowserWidthDIP, MIN_WIDTH_DIP, MAX_WIDTH_DIP);
@@ -155,6 +171,14 @@ void CMediaBrowserWnd::OnDestroy()
 {
 	m_windowSession.reset();
 	m_fileOperationActive = false;
+	KillTimer(TIMER_FILTER);
+	m_searchIds.clear();
+	m_searchDirty = false;
+	m_filterActive = false;
+	if (::IsWindow(m_search.m_hWnd)) RemoveWindowSubclass(m_search.m_hWnd, TreeSubclassProc, 1);
+	if (::IsWindow(m_searchResults.m_hWnd)) RemoveWindowSubclass(m_searchResults.m_hWnd, TreeSubclassProc, 1);
+	if (::IsWindow(m_tree.m_hWnd)) m_tree.SetImageList(nullptr, TVSIL_NORMAL);
+	m_icons.DeleteImageList();
 	StopTreeUpdate();
 	m_model.Stop();
 	m_scanResults.clear();
@@ -227,6 +251,10 @@ HTREEITEM CMediaBrowserWnd::InsertNode(const CStringW& name, const CStringW& pat
 {
 	const auto item = m_tree.InsertItem(name, parent, after);
 	if (!item) return nullptr;
+	if (m_icons.GetSafeHandle()) {
+		const int image = kind == NodeKind::Video ? 1 : 0;
+		m_tree.SetItemImage(item, image, image);
+	}
 	Node node;
 	node.id = ++m_nextNode;
 	node.path = path;
@@ -240,6 +268,7 @@ HTREEITEM CMediaBrowserWnd::InsertNode(const CStringW& name, const CStringW& pat
 		m_tree.SetItemState(item, TVIS_BOLD, TVIS_BOLD);
 		m_highlighted.insert(item);
 	}
+	if (m_filterActive && kind == NodeKind::Video) m_searchDirty = true;
 	return item;
 }
 
@@ -454,6 +483,7 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 	if (done) {
 		m_apply.reset();
 		FinishDirectory(item, true);
+		ScheduleFilter();
 	}
 	if (!m_apply && m_scanResults.empty()) StopTreeUpdate();
 }
@@ -476,6 +506,7 @@ void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
 		if (it->second.state == LoadState::Loading) m_model.Cancel(id);
 		m_nodeItems.erase(id);
 		m_highlighted.erase(notification->itemOld.hItem);
+		if (m_filterActive && it->second.kind == NodeKind::Video) m_searchDirty = true;
 		m_nodes.erase(it);
 		if (m_playIntent && m_playIntent->parent == id) m_playIntent.reset();
 	}
@@ -508,6 +539,7 @@ void CMediaBrowserWnd::OnDrawerOpened()
 	if (m_highlightDirty) UpdateHighlight();
 	if (m_locatePending) ContinueLocate();
 	ScheduleTreeUpdate();
+	ScheduleFilter();
 }
 
 void CMediaBrowserWnd::RefreshTree(bool all, bool force)
@@ -591,6 +623,7 @@ void CMediaBrowserWnd::RemoveRoot(HTREEITEM item)
 		return root.first.CompareNoCase(path) == 0;
 	}), roots.end());
 	m_tree.DeleteItem(item); // Never delete anything from the filesystem.
+	ScheduleFilter();
 	for (auto root = m_tree.GetRootItem(); root; root = m_tree.GetNextSiblingItem(root)) {
 		for (size_t i = 0; i < roots.size(); ++i)
 			if (m_nodes.at(root).path.CompareNoCase(roots[i].first) == 0) m_tree.SetItemData(root, i + 1);
@@ -711,6 +744,7 @@ void CMediaBrowserWnd::UpdateFileNodes(const CStringW& oldPath, const CStringW& 
 	for (auto parent : parents) InvalidateFolder(parent);
 	if (!newPath.IsEmpty()) m_selectAfterRefresh = newPath;
 	for (auto item : removed) if (m_nodes.count(item)) m_tree.DeleteItem(item);
+	ScheduleFilter();
 }
 
 void CMediaBrowserWnd::ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position)
@@ -963,6 +997,7 @@ void CMediaBrowserWnd::UpdateHighlight()
 
 void CMediaBrowserWnd::LocateCurrent()
 {
+	if (m_filterActive) m_search.SetWindowTextW(L"");
 	m_locatePending = !m_currentPath.IsEmpty();
 	m_locateRetried.clear();
 	ContinueLocate();
@@ -1145,6 +1180,118 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 	RecheckAutoHide();
 }
 
+void CMediaBrowserWnd::InitTreeIcons()
+{
+	// Use generic file-type icons, not per-file shell or thumbnail probing.
+	SHFILEINFOW folder{}, video{};
+	const UINT flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
+	::SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &folder, sizeof(folder), flags);
+	::SHGetFileInfoW(L"Video.mkv", FILE_ATTRIBUTE_NORMAL, &video, sizeof(video), flags);
+	if (folder.hIcon && video.hIcon && m_icons.Create(
+			::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), ILC_COLOR32 | ILC_MASK, 2, 1)) {
+		if (m_icons.Add(folder.hIcon) == 0 && m_icons.Add(video.hIcon) == 1)
+			m_tree.SetImageList(&m_icons, TVSIL_NORMAL);
+		else m_icons.DeleteImageList();
+	}
+	if (folder.hIcon) ::DestroyIcon(folder.hIcon);
+	if (video.hIcon) ::DestroyIcon(video.hIcon);
+}
+
+void CMediaBrowserWnd::OnTreeCustomDraw(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	auto* draw = reinterpret_cast<NMTVCUSTOMDRAW*>(pNMHDR);
+	*pResult = CDRF_DODEFAULT;
+	if (draw->nmcd.dwDrawStage == CDDS_PREPAINT) {
+		*pResult = CDRF_NOTIFYITEMDRAW;
+	} else if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT
+			&& !(draw->nmcd.uItemState & CDIS_SELECTED)
+			&& m_highlighted.count(reinterpret_cast<HTREEITEM>(draw->nmcd.dwItemSpec))) {
+		draw->clrText = AfxGetAppSettings().bUseDarkTheme ? ThemeRGB(118, 192, 239) : RGB(0, 94, 153);
+	}
+}
+
+HBRUSH CMediaBrowserWnd::OnCtlColor(CDC* dc, CWnd* wnd, UINT type)
+{
+	if (wnd && (wnd->GetSafeHwnd() == m_search.GetSafeHwnd() || wnd->GetSafeHwnd() == m_searchResults.GetSafeHwnd())
+			&& AfxGetAppSettings().bUseDarkTheme && m_searchBrush.GetSafeHandle()) {
+		dc->SetTextColor(ThemeRGB(200, 205, 210));
+		dc->SetBkColor(ThemeRGB(28, 34, 40));
+		return static_cast<HBRUSH>(m_searchBrush.GetSafeHandle());
+	}
+	return CWnd::OnCtlColor(dc, wnd, type);
+}
+
+void CMediaBrowserWnd::OnSearchChange()
+{
+	if (!::IsWindow(m_search.m_hWnd) || !::IsWindow(m_searchResults.m_hWnd)) return;
+	CStringW query;
+	m_search.GetWindowTextW(query);
+	query.Trim();
+	m_filterActive = !query.IsEmpty();
+	m_tree.ShowWindow(m_filterActive ? SW_HIDE : SW_SHOWNA);
+	m_searchResults.ShowWindow(m_filterActive ? SW_SHOWNA : SW_HIDE);
+	m_searchDirty = m_filterActive;
+	KillTimer(TIMER_FILTER);
+	if (!m_filterActive) {
+		m_searchResults.ResetContent();
+		m_searchIds.clear();
+	} else ScheduleFilter();
+}
+
+void CMediaBrowserWnd::ScheduleFilter()
+{
+	if (m_filterActive && m_searchDirty && IsDrawerVisible() && !m_motionActive)
+		SetTimer(TIMER_FILTER, 120, nullptr);
+}
+
+void CMediaBrowserWnd::ApplyFilter()
+{
+	KillTimer(TIMER_FILTER);
+	if (!m_filterActive || !IsDrawerVisible() || m_motionActive) return;
+	CStringW query;
+	m_search.GetWindowTextW(query);
+	query.Trim().MakeLower();
+	std::vector<std::pair<CStringW, uint64_t>> matches;
+	std::set<std::wstring> seen;
+	for (const auto& pair : m_nodes) {
+		const auto& node = pair.second;
+		if (node.kind != NodeKind::Video) continue;
+		CStringW key = node.path;
+		key.MakeLower();
+		if (key.Find(query) < 0 || !seen.emplace(key.GetString()).second) continue;
+		CStringW label = node.path.Mid(node.path.ReverseFind(L'\\') + 1);
+		label += L"  —  " + node.path.Left(node.path.ReverseFind(L'\\'));
+		matches.emplace_back(std::move(label), node.id);
+	}
+	std::sort(matches.begin(), matches.end(), [](const auto& a, const auto& b) {
+		const int order = ::StrCmpLogicalW(a.first, b.first);
+		return order ? order < 0 : a.second < b.second;
+	});
+	m_searchResults.SetRedraw(FALSE);
+	m_searchResults.ResetContent();
+	m_searchIds.clear();
+	// Keep the native list responsive for broad queries; users can refine.
+	const size_t count = std::min<size_t>(matches.size(), 1000);
+	for (size_t i = 0; i < count; ++i) {
+		if (m_searchResults.AddString(matches[i].first) >= 0) m_searchIds.push_back(matches[i].second);
+	}
+	if (matches.size() > count) m_searchResults.AddString(L"结果超过 1000 项，请缩小筛选范围");
+	if (matches.empty()) m_searchResults.AddString(L"未找到匹配的已加载视频");
+	if (!m_searchIds.empty()) m_searchResults.SetCurSel(0);
+	m_searchResults.SetRedraw(TRUE);
+	m_searchResults.Invalidate(FALSE);
+	m_searchDirty = false;
+}
+
+void CMediaBrowserWnd::OnSearchPlay()
+{
+	if (m_searchDirty) ApplyFilter();
+	const int selected = m_searchResults.GetCurSel();
+	if (selected < 0 || static_cast<size_t>(selected) >= m_searchIds.size()) return;
+	const auto item = ItemById(m_searchIds[selected]);
+	if (item) PlayNode(item, AfxGetAppSettings().bMediaBrowserPlaySiblings ? PlayMode::Siblings : PlayMode::Single);
+}
+
 void CMediaBrowserWnd::ScaleFonts()
 {
 	NONCLIENTMETRICSW ncm = { sizeof(NONCLIENTMETRICSW) };
@@ -1154,11 +1301,16 @@ void CMediaBrowserWnd::ScaleFonts()
 	if (::IsWindow(m_tree.m_hWnd)) {
 		m_tree.SetFont(CFont::FromHandle((HFONT)::GetStockObject(DEFAULT_GUI_FONT)), FALSE);
 	}
+	if (::IsWindow(m_search.m_hWnd)) m_search.SetFont(CFont::FromHandle((HFONT)::GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+	if (::IsWindow(m_searchResults.m_hWnd)) m_searchResults.SetFont(CFont::FromHandle((HFONT)::GetStockObject(DEFAULT_GUI_FONT)), FALSE);
 	m_font.DeleteObject();
 	VERIFY(m_font.CreateFontIndirectW(&ncm.lfMessageFont));
 	if (::IsWindow(m_tree.m_hWnd)) {
 		m_tree.SetFont(&m_font);
+		m_tree.SetItemHeight(m_pMainFrame->ScaleY(24));
 	}
+	if (::IsWindow(m_search.m_hWnd)) m_search.SetFont(&m_font);
+	if (::IsWindow(m_searchResults.m_hWnd)) m_searchResults.SetFont(&m_font);
 }
 
 // theme
@@ -1166,6 +1318,10 @@ void CMediaBrowserWnd::ScaleFonts()
 void CMediaBrowserWnd::ApplyTheme()
 {
 	const CAppSettings& s = AfxGetAppSettings();
+	m_searchBrush.DeleteObject();
+	m_searchBrush.CreateSolidBrush(ThemeRGB(28, 34, 40));
+	if (::IsWindow(m_search.m_hWnd)) VERIFY(SetWindowSubclass(m_search.m_hWnd, TreeSubclassProc, 1, reinterpret_cast<DWORD_PTR>(this)));
+	if (::IsWindow(m_searchResults.m_hWnd)) VERIFY(SetWindowSubclass(m_searchResults.m_hWnd, TreeSubclassProc, 1, reinterpret_cast<DWORD_PTR>(this)));
 	if (::IsWindow(m_tree.m_hWnd)) {
 		// Note: no CoolSB on the tree. CoolSB strips WS_VSCROLL and the native
 		// tree then ignores wheel/EnsureVisible/WM_VSCROLL entirely, which
@@ -1212,7 +1368,8 @@ void CMediaBrowserWnd::CalcTopBarRects()
 	r_Close = CRect(rcClient.right - margin - btn, (headerH - btn) / 2, rcClient.right - margin, (headerH + btn) / 2);
 	r_Pin = CRect(r_Close.left - margin - btn, r_Close.top, r_Close.left - margin, r_Close.bottom);
 	r_Refresh = CRect(r_Pin.left - margin - btn, r_Pin.top, r_Pin.left - margin, r_Pin.bottom);
-	r_Add = CRect(r_Refresh.left - margin - btn, r_Refresh.top, r_Refresh.left - margin, r_Refresh.bottom);
+	r_Locate = CRect(r_Refresh.left - margin - btn, r_Refresh.top, r_Refresh.left - margin, r_Refresh.bottom);
+	r_Add = CRect(r_Locate.left - margin - btn, r_Locate.top, r_Locate.left - margin, r_Locate.bottom);
 }
 
 void CMediaBrowserWnd::LayoutChildren()
@@ -1221,7 +1378,13 @@ void CMediaBrowserWnd::LayoutChildren()
 	GetClientRect(&rcClient);
 	const int headerH = m_pMainFrame->ScaleY(HEADER_DIP);
 	const int handleW = std::min<int>(m_pMainFrame->ScaleX(HANDLE_DIP), rcClient.Width());
-	const CRect target(handleW, headerH, rcClient.right, std::max<int>(headerH, rcClient.bottom));
+	const int searchH = m_pMainFrame->ScaleY(26);
+	const int pad = m_pMainFrame->ScaleX(7);
+	const int bodyTop = headerH + searchH + m_pMainFrame->ScaleY(8);
+	if (::IsWindow(m_search.m_hWnd)) m_search.MoveWindow(handleW + pad, headerH + m_pMainFrame->ScaleY(3),
+		std::max(0, rcClient.Width() - handleW - pad * 2), searchH, FALSE);
+	const CRect target(handleW, bodyTop, rcClient.right, std::max<int>(bodyTop, rcClient.bottom));
+	if (::IsWindow(m_searchResults.m_hWnd)) m_searchResults.MoveWindow(target, FALSE);
 	CRect current;
 	m_tree.GetWindowRect(&current);
 	ScreenToClient(&current);
@@ -1501,6 +1664,7 @@ void CMediaBrowserWnd::RequestHide()
 void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 {
 	MbTrace(L"HideDrawer suppress=%d restoreFocus=%d state=%d", (int)bSuppressAutoShow, (int)restoreFocus, (int)m_state);
+	KillTimer(TIMER_FILTER);
 	StopTreeUpdate();
 	m_openSession = false;
 	StopMotion();
@@ -1548,6 +1712,7 @@ void CMediaBrowserWnd::ForceHide()
 
 void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == TIMER_FILTER) { ApplyFilter(); return; }
 	if (nIDEvent == TIMER_TREE_UPDATE) {
 		ApplyTreeBatch();
 		return;
@@ -1775,7 +1940,8 @@ void CMediaBrowserWnd::ScrollTree(UINT nFlags, short delta, CPoint pt)
 	MbTrace(L"ScrollTree flags=%d delta=%d", (int)nFlags, (int)delta);
 	if (!m_bRoutingWheel && ::IsWindow(m_tree.m_hWnd)) {
 		m_bRoutingWheel = true;
-		m_tree.SendMessageW(WM_MOUSEWHEEL, MAKEWPARAM(nFlags, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
+		CWnd* target = m_filterActive ? static_cast<CWnd*>(&m_searchResults) : static_cast<CWnd*>(&m_tree);
+		target->SendMessageW(WM_MOUSEWHEEL, MAKEWPARAM(nFlags, static_cast<WORD>(delta)), MAKELPARAM(pt.x, pt.y));
 		m_bRoutingWheel = false;
 	}
 }
@@ -1796,7 +1962,7 @@ void CMediaBrowserWnd::TrackCurrentPointer()
 		return;
 	}
 	const HWND hwnd = ::WindowFromPoint(pt);
-	if (hwnd == m_tree.m_hWnd) {
+	if (hwnd == m_tree.m_hWnd || hwnd == m_search.m_hWnd || hwnd == m_searchResults.m_hWnd) {
 		const LRESULT hit = ::SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y));
 		TrackPointer(hwnd, hit != HTCLIENT);
 	} else if (hwnd == m_hWnd) {
@@ -1874,6 +2040,20 @@ BOOL CMediaBrowserWnd::HandleBrowserKey(MSG* pMsg)
 {
 	if (m_labelEditing || m_fileOperationActive) return FALSE;
 	if (pMsg->message == WM_KEYDOWN && IsDrawerVisible()) {
+		if (pMsg->wParam == VK_RETURN && (IsSearchInputWindow(pMsg->hwnd) || pMsg->hwnd == m_searchResults.m_hWnd)) {
+			OnSearchPlay();
+			return TRUE;
+		}
+		if (pMsg->wParam == VK_ESCAPE && m_filterActive && (IsSearchInputWindow(pMsg->hwnd) || pMsg->hwnd == m_searchResults.m_hWnd)) {
+			m_search.SetWindowTextW(L"");
+			m_tree.SetFocus();
+			return TRUE;
+		}
+		if (pMsg->wParam == 'F' && (::GetKeyState(VK_CONTROL) & 0x8000)) {
+			m_search.SetFocus();
+			m_search.SetSel(0, -1);
+			return TRUE;
+		}
 		if (pMsg->wParam == VK_F5) {
 			RefreshTree();
 			return TRUE;
@@ -1949,6 +2129,7 @@ void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 	}
 	if (r_Add.PtInRect(point)) { BrowseForRoot(); return; }
 	if (r_Refresh.PtInRect(point)) { RefreshTree(true); return; }
+	if (r_Locate.PtInRect(point)) { LocateCurrent(); return; }
 	if (r_Pin.PtInRect(point)) {
 		m_bPinned = !m_bPinned;
 		AfxGetAppSettings().bMediaBrowserPinned = m_bPinned;
@@ -1972,7 +2153,7 @@ void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 
 void CMediaBrowserWnd::UpdateButtonHover(CPoint point)
 {
-	const int button = r_Add.PtInRect(point) ? 1 : r_Refresh.PtInRect(point) ? 2 : r_Pin.PtInRect(point) ? 3 : r_Close.PtInRect(point) ? 4 : 0;
+	const int button = r_Add.PtInRect(point) ? 1 : r_Refresh.PtInRect(point) ? 2 : r_Pin.PtInRect(point) ? 3 : r_Close.PtInRect(point) ? 4 : r_Locate.PtInRect(point) ? 5 : 0;
 	if (button != m_hoverButton) {
 		m_hoverButton = button;
 		CRect header;
@@ -2125,7 +2306,7 @@ void CMediaBrowserWnd::OnPaint()
 	}
 
 	if (m_hoverButton) {
-		const CRect& button = m_hoverButton == 1 ? r_Add : m_hoverButton == 2 ? r_Refresh : m_hoverButton == 3 ? r_Pin : r_Close;
+		const CRect& button = m_hoverButton == 1 ? r_Add : m_hoverButton == 2 ? r_Refresh : m_hoverButton == 3 ? r_Pin : m_hoverButton == 5 ? r_Locate : r_Close;
 		dc.FillSolidRect(button, s.bUseDarkTheme ? ThemeRGB(65, 73, 81) : ::GetSysColor(COLOR_3DLIGHT));
 	}
 	CRect rcTitle = rcHeader;
@@ -2137,7 +2318,7 @@ void CMediaBrowserWnd::OnPaint()
 	dc.DrawText(ResStr(IDS_MEDIABROWSER_TITLE), rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	dc.SelectObject(pOldFont);
 
-	// Add, refresh, pin and close glyphs.
+	// Add, locate, refresh, pin and close glyphs.
 	CPen penNormal(PS_SOLID, m_pMainFrame->ScaleY(2), s.bUseDarkTheme ? ThemeRGB(165, 170, 175) : ::GetSysColor(COLOR_WINDOWTEXT));
 	CPen* pOldPen = dc.SelectObject(&penNormal);
 	{
@@ -2145,6 +2326,12 @@ void CMediaBrowserWnd::OnPaint()
 		const int n = m_pMainFrame->ScaleX(5);
 		dc.MoveTo(center.x - n, center.y); dc.LineTo(center.x + n, center.y);
 		dc.MoveTo(center.x, center.y - n); dc.LineTo(center.x, center.y + n);
+		const auto l = r_Locate.CenterPoint();
+		dc.Ellipse(l.x - n, l.y - n, l.x + n, l.y + n);
+		dc.MoveTo(l.x - n - 2, l.y); dc.LineTo(l.x - n + 1, l.y);
+		dc.MoveTo(l.x + n - 1, l.y); dc.LineTo(l.x + n + 2, l.y);
+		dc.MoveTo(l.x, l.y - n - 2); dc.LineTo(l.x, l.y - n + 1);
+		dc.MoveTo(l.x, l.y + n - 1); dc.LineTo(l.x, l.y + n + 2);
 		const auto p = r_Refresh.CenterPoint();
 		dc.Arc(p.x - n, p.y - n, p.x + n, p.y + n, p.x + n, p.y, p.x, p.y - n);
 		dc.MoveTo(p.x, p.y - n - 2); dc.LineTo(p.x, p.y - n + 3); dc.LineTo(p.x + 4, p.y - n + 3);
