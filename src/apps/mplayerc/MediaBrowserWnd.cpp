@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserText.h"
 #include "Misc.h"
 #include <cmath>
 #include "MediaBrowserWnd.h"
@@ -150,7 +151,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 				CRect(0,0,0,0), this, 3)) return -1;
 	m_search.SetFont(&m_font);
 	m_searchResults.SetFont(&m_font);
-	m_search.SendMessageW(EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"筛选已加载视频…"));
+	m_search.SendMessageW(EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(static_cast<LPCWSTR>(BrowserText(IDS_MB_FILTER))));
 	m_searchDirty = false;
 	m_filterActive = false;
 	m_searchIds.clear();

@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserText.h"
 #include "Misc.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserPath.h"
@@ -57,7 +58,7 @@ HTREEITEM CMediaBrowserWnd::InsertNode(const CStringW& name, const CStringW& pat
 	m_nodes.emplace(item, node);
 	m_nodeItems.emplace(node.id, item);
 	if (kind != NodeKind::Video) {
-		SetStatus(item, L"展开以加载");
+		SetStatus(item, BrowserText(IDS_MB_EXPAND));
 	} else if (!m_currentPath.IsEmpty() && path.CompareNoCase(m_currentPath) == 0) {
 		m_tree.SetItemState(item, TVIS_BOLD, TVIS_BOLD);
 		m_highlighted.insert(item);
@@ -93,7 +94,7 @@ void CMediaBrowserWnd::PopulateTree()
 		const auto item = InsertNode(MediaBrowserPath::RootLabel(root.first, root.second), root.first, NodeKind::Root, TVI_ROOT);
 		if (item) m_tree.SetItemData(item, i + 1);
 	}
-	if (roots.empty()) m_hint = m_tree.InsertItem(L"＋ 添加媒体文件夹");
+	if (roots.empty()) m_hint = m_tree.InsertItem(BrowserText(IDS_MB_ADD_HINT));
 }
 
 std::set<std::wstring> CMediaBrowserWnd::VideoExtensions()
@@ -130,10 +131,10 @@ void CMediaBrowserWnd::QueueScan(HTREEITEM item, bool background)
 	request.videoExtensions = VideoExtensions();
 	node.serial = request.serial;
 	node.state = LoadState::Loading;
-	SetStatus(item, L"正在加载…");
+	SetStatus(item, BrowserText(IDS_MB_LOADING));
 	if (!m_model.Submit(std::move(request))) {
 		node.state = LoadState::Failed;
-		SetStatus(item, L"无法启动扫描，按 F5 重试");
+		SetStatus(item, BrowserText(IDS_MB_SCAN_FAILED));
 	}
 }
 
@@ -176,7 +177,7 @@ void CMediaBrowserWnd::FinishDirectory(HTREEITEM item, bool success)
 	it->second.lastScan = GetTickCount64();
 	if (success) {
 		SetStatus(item, nullptr);
-		if (!m_tree.GetChildItem(item)) SetStatus(item, L"（空文件夹）");
+		if (!m_tree.GetChildItem(item)) SetStatus(item, BrowserText(IDS_MB_EMPTY));
 	}
 	if (m_playIntent && m_playIntent->parent == id) {
 		auto intent = std::move(m_playIntent);
@@ -207,7 +208,7 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 		if (it == m_nodes.end() || it->second.serial != result.serial) continue;
 		if (result.error != ERROR_SUCCESS) {
 			CStringW error;
-			error.Format(L"无法访问（%lu），按 F5 重试", result.error);
+			error.Format(BrowserText(IDS_MB_ACCESS_ERROR), result.error);
 			SetStatus(item, error);
 			FinishDirectory(item, false); // keep any cached children
 			continue;
@@ -314,7 +315,7 @@ void CMediaBrowserWnd::OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult)
 		if (history != m_historyPositions.end()) {
 			const auto seconds = history->second / 10000000;
 			CStringW position;
-			position.Format(L"\n上次播放位置：%lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60);
+			position.Format(BrowserText(IDS_MB_RESUME_POS), seconds / 3600, seconds / 60 % 60, seconds % 60);
 			info += position;
 		}
 		wcsncpy_s(tip->pszText, tip->cchTextMax, info.GetString(), _TRUNCATE);
@@ -497,7 +498,7 @@ void CMediaBrowserWnd::RemoveRoot(HTREEITEM item)
 		for (size_t i = 0; i < roots.size(); ++i)
 			if (m_nodes.at(root).path.CompareNoCase(roots[i].first) == 0) m_tree.SetItemData(root, i + 1);
 	}
-	if (roots.empty()) m_hint = m_tree.InsertItem(L"＋ 添加媒体文件夹");
+	if (roots.empty()) m_hint = m_tree.InsertItem(BrowserText(IDS_MB_ADD_HINT));
 	s.SaveMediaBrowserRoots();
 }
 

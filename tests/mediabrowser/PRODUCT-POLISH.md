@@ -1,4 +1,4 @@
-# Media Browser product polish — first implementation slice
+# Media Browser product polish — implementation and validation
 
 Implemented on the existing Windows/MFC native drawer:
 - Local/remote scan lanes, interactive priority, cancellation of active enumeration, isolated restart sessions, large-fetch with fallback.
@@ -6,9 +6,9 @@ Implemented on the existing Windows/MFC native drawer:
 - Critically damped motion with velocity continuity during direction reversals. Existing HWND clipping and UI timer are retained; compositor frame pacing is not measured here.
 - Browser replacement playback uses a dedicated native Media Browser playlist; append/next keep the current ordinary playlist.
 - Native open/close commands cancel pending browser play requests.
-- Window-session lifetime checks around modal interactions; feature disable is unavailable during synchronous file operations.
+- Window-session lifetime checks around modal interactions; file operations have session-scoped completion and normal window close is deferred until completion.
 
-Local checks: build Release x64 and run tests/mediabrowser/gui_step1_check.py --playback --stress. Additionally verify two disconnected UNC roots do not delay a local root, rapid direction reversal, default playlist preservation, and slow-folder play followed by native open. File-operation worker, deeper class extraction, search, UI polish, subtitle renaming, filesystem watch, history and browsing persistence remain follow-up work. No Windows build or GUI test was run in the remote edit environment.
+Local checks: build Release x64 and run tests/mediabrowser/gui_step1_check.py --playback --stress. Additionally verify two disconnected UNC roots do not delay a local root, rapid direction reversal, default playlist preservation, and slow-folder play followed by native open. No Windows build or GUI test was run in the remote edit environment.
 
 ## Native UI and cached filtering
 
@@ -25,3 +25,7 @@ A dedicated event-driven directory watcher monitors at most 16 expanded director
 ## Architecture and playback restoration
 
 The native player graph/playlist is now accessed through IMediaBrowserHost; only MediaBrowserHost.cpp includes the full MainFrm integration. Tree reconciliation, commands and search have their own implementation translation units. The motion integrator and path operations are shared components, not copied per caller. Current-file reopen captures position, rate, pause and track indices, applies them only when the expected file actually loads, and abandons restore on newer native commands. Normal window close during an explicit file operation is deferred until its completion is processed so completed disk changes are persisted in playlists. This does not introduce a new player engine. Test pause/rate/track restoration with real media and confirm closing while a rename is active produces consistent playlist entries.
+
+## Sorting, localization and subtitle references
+
+Natural name, modification time and size ordering persist across restarts; cached tree nodes are reconciled without replacing retained handles. Drop folders into the drawer to add roots. Browser labels are resource-backed, with English fallback and Simplified Chinese translations. Subtitle rename ownership uses current video associations; successful sidecar moves also update explicit subtitle paths in native playlists. The portable motion test is in `tests/mediabrowser/motion_test.cpp`. Windows integration, GUI smoke/stress tests and real display frame pacing remain to be validated on Windows.

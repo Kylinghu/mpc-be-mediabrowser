@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserText.h"
 #include "Misc.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserPath.h"
@@ -81,12 +82,12 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	const CStringW path = it->second.path;
 	const bool deleting = newName.IsEmpty();
 	if (!deleting && !MediaBrowserFileOps::ValidRename(path, newName)) {
-		::MessageBoxW(m_host->GetSafeHwnd(), L"文件名无效，或修改了文件扩展名。", L"媒体浏览器", MB_OK | MB_ICONINFORMATION);
+		::MessageBoxW(m_host->GetSafeHwnd(), BrowserText(IDS_MB_INVALID_NAME), BrowserText(IDS_MEDIABROWSER_TITLE), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 	auto* frame = m_host.get();
 	if (frame->IsMediaBusy()) {
-		::MessageBoxW(frame->GetSafeHwnd(), L"媒体正在打开或关闭，请在操作完成后重试。", L"媒体浏览器", MB_OK | MB_ICONINFORMATION);
+		::MessageBoxW(frame->GetSafeHwnd(), BrowserText(IDS_MB_PLAYER_BUSY), BrowserText(IDS_MEDIABROWSER_TITLE), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 	const std::weak_ptr<int> session = m_windowSession;
@@ -94,9 +95,9 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	StopTreeUpdate();
 	m_playIntent.reset();
 	if (deleting) {
-		CStringW message = L"将以下视频移入回收站？\n\n" + path;
-		if (playNext) message += L"\n\n如果正在播放此视频，成功后播放下一项。";
-		const auto answer = ::MessageBoxW(frame->GetSafeHwnd(), message, L"媒体浏览器", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+		CStringW message = BrowserText(IDS_MB_RECYCLE_PROMPT) + path;
+		if (playNext) message += BrowserText(IDS_MB_NEXT_PROMPT);
+		const auto answer = ::MessageBoxW(frame->GetSafeHwnd(), message, BrowserText(IDS_MEDIABROWSER_TITLE), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
 		if (session.expired()) return;
 		if (answer != IDYES) {
 			EndFileChange();
@@ -203,9 +204,9 @@ void CMediaBrowserWnd::FinishFileChange()
 				::LocalFree(systemMessage);
 				detail.Trim();
 			} else detail.Format(L"0x%08lX", static_cast<unsigned long>(result.hr));
-			CStringW error = L"文件操作未完成：\n" + detail + L"\n\n" + change->path;
-			if (result.rollbackIncomplete) error += L"\n\n部分字幕未能恢复原名，请检查同目录文件。";
-			::MessageBoxW(frame->GetSafeHwnd(), error, L"媒体浏览器", MB_OK | MB_ICONERROR);
+			CStringW error = BrowserText(IDS_MB_FILE_FAILED) + detail + L"\n\n" + change->path;
+			if (result.rollbackIncomplete) error += BrowserText(IDS_MB_ROLLBACK);
+			::MessageBoxW(frame->GetSafeHwnd(), error, BrowserText(IDS_MEDIABROWSER_TITLE), MB_OK | MB_ICONERROR);
 		}
 		if (!session.expired()) EndFileChange();
 		return;
@@ -350,51 +351,51 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 	CMenu menu;
 	if (!menu.CreatePopupMenu()) return;
 	if (video) {
-		menu.AppendMenuW(MF_STRING, 10, L"播放此文件");
-		menu.AppendMenuW(MF_STRING, 11, L"从此处连续播放");
-		menu.AppendMenuW(MF_STRING, 12, L"播放整个文件夹");
-		menu.AppendMenuW(MF_STRING, 13, L"接下来播放");
-		menu.AppendMenuW(MF_STRING, 14, L"添加到播放列表");
+		menu.AppendMenuW(MF_STRING, 10, BrowserText(IDS_MB_PLAY));
+		menu.AppendMenuW(MF_STRING, 11, BrowserText(IDS_MB_PLAY_FROM));
+		menu.AppendMenuW(MF_STRING, 12, BrowserText(IDS_MB_PLAY_FOLDER));
+		menu.AppendMenuW(MF_STRING, 13, BrowserText(IDS_MB_PLAY_NEXT));
+		menu.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
 		menu.AppendMenuW(MF_SEPARATOR);
 	} else if (node) {
-		menu.AppendMenuW(MF_STRING, 12, L"播放整个文件夹");
-		menu.AppendMenuW(MF_STRING, 14, L"添加到播放列表");
+		menu.AppendMenuW(MF_STRING, 12, BrowserText(IDS_MB_PLAY_FOLDER));
+		menu.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
 		menu.AppendMenuW(MF_SEPARATOR);
 	}
-	menu.AppendMenuW(MF_STRING, 1, L"添加媒体文件夹…");
-	menu.AppendMenuW(MF_STRING, 2, L"刷新当前目录（F5）");
-	menu.AppendMenuW(MF_STRING, 3, L"刷新可见目录");
-	menu.AppendMenuW(MF_STRING | (m_currentPath.IsEmpty() ? MF_GRAYED : 0), 4, L"定位当前播放文件");
-	menu.AppendMenuW(MF_STRING | (AfxGetAppSettings().bMediaBrowserPlaySiblings ? MF_CHECKED : 0), 5, L"双击时连续播放同目录视频");
+	menu.AppendMenuW(MF_STRING, 1, BrowserText(IDS_MB_ADD_ROOT));
+	menu.AppendMenuW(MF_STRING, 2, BrowserText(IDS_MB_REFRESH));
+	menu.AppendMenuW(MF_STRING, 3, BrowserText(IDS_MB_REFRESH_ALL));
+	menu.AppendMenuW(MF_STRING | (m_currentPath.IsEmpty() ? MF_GRAYED : 0), 4, BrowserText(IDS_MB_LOCATE));
+	menu.AppendMenuW(MF_STRING | (AfxGetAppSettings().bMediaBrowserPlaySiblings ? MF_CHECKED : 0), 5, BrowserText(IDS_MB_SIBLINGS));
 	if (root) {
 		menu.AppendMenuW(MF_SEPARATOR);
-		menu.AppendMenuW(MF_STRING, 6, L"修改显示名称");
-		menu.AppendMenuW(MF_STRING, 7, L"上移根目录");
-		menu.AppendMenuW(MF_STRING, 8, L"下移根目录");
-		menu.AppendMenuW(MF_STRING, 9, L"移除根目录入口");
+		menu.AppendMenuW(MF_STRING, 6, BrowserText(IDS_MB_ROOT_NAME));
+		menu.AppendMenuW(MF_STRING, 7, BrowserText(IDS_MB_ROOT_UP));
+		menu.AppendMenuW(MF_STRING, 8, BrowserText(IDS_MB_ROOT_DOWN));
+		menu.AppendMenuW(MF_STRING, 9, BrowserText(IDS_MB_ROOT_REMOVE));
 	}
-	if (node) menu.AppendMenuW(MF_STRING, 15, L"在资源管理器中打开");
+	if (node) menu.AppendMenuW(MF_STRING, 15, BrowserText(IDS_MB_EXPLORER));
 	if (video) {
 		menu.AppendMenuW(MF_SEPARATOR);
-		menu.AppendMenuW(MF_STRING, 16, L"重命名文件（F2）");
-		menu.AppendMenuW(MF_STRING, 17, L"移入回收站（Delete）");
-		menu.AppendMenuW(MF_STRING, 18, L"移入回收站并播放下一项");
+		menu.AppendMenuW(MF_STRING, 16, BrowserText(IDS_MB_RENAME));
+		menu.AppendMenuW(MF_STRING, 17, BrowserText(IDS_MB_RECYCLE));
+		menu.AppendMenuW(MF_STRING, 18, BrowserText(IDS_MB_RECYCLE_NEXT));
 	}
 	CMenu options;
 	options.CreatePopupMenu();
 	const auto& settings = AfxGetAppSettings();
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserFollowPlayback ? MF_CHECKED : 0), 19, L"自动跟随当前播放文件");
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserAnimate ? MF_CHECKED : 0), 20, L"滑动动画");
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserHover ? MF_CHECKED : 0), 21, L"鼠标触边自动展开");
-	options.AppendMenuW(MF_STRING | (m_bPinned ? MF_CHECKED : 0), 22, L"固定抽屉");
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserRenameSubtitles ? MF_CHECKED : 0), 23, L"同步重命名关联字幕");
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserFollowPlayback ? MF_CHECKED : 0), 19, BrowserText(IDS_MB_FOLLOW));
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserAnimate ? MF_CHECKED : 0), 20, BrowserText(IDS_MB_ANIMATE));
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserHover ? MF_CHECKED : 0), 21, BrowserText(IDS_MB_HOVER));
+	options.AppendMenuW(MF_STRING | (m_bPinned ? MF_CHECKED : 0), 22, BrowserText(IDS_MB_PIN));
+	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserRenameSubtitles ? MF_CHECKED : 0), 23, BrowserText(IDS_MB_RENAME_SUBS));
 	CMenu sorting;
 	sorting.CreatePopupMenu();
-	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 0 ? MF_CHECKED : 0), 24, L"名称（自然排序）");
-	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 1 ? MF_CHECKED : 0), 25, L"修改时间（最新优先）");
-	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 2 ? MF_CHECKED : 0), 26, L"文件大小（最大优先）");
-	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(sorting.Detach()), L"排序方式");
-	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.Detach()), L"浏览器设置");
+	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 0 ? MF_CHECKED : 0), 24, BrowserText(IDS_MB_SORT_NAME));
+	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 1 ? MF_CHECKED : 0), 25, BrowserText(IDS_MB_SORT_MODIFIED));
+	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 2 ? MF_CHECKED : 0), 26, BrowserText(IDS_MB_SORT_SIZE));
+	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(sorting.Detach()), BrowserText(IDS_MB_SORT));
+	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.Detach()), BrowserText(IDS_MB_SETTINGS));
 	m_menuActive = true;
 	m_host->SetColorMenu(menu);
 	const UINT cmd = menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD, point.x, point.y, this);

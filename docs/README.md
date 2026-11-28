@@ -69,3 +69,7 @@ MPC-BE makes use of the following 3rd party code:
 | zlib              | zlib License        | https://zlib.net/                                     |
 | bs2b              | MIT License         | https://bs2b.sourceforge.net/                         |
 | VVdeC             | BSD License         | https://github.com/fraunhoferhhi/vvdec/               |
+
+## Media Browser drawer (fork)
+
+The native edge drawer supports local and network roots, asynchronous enumeration, cached filtering, sorting, playback queues, playback-position markers, directory watching, session restoration and explicit rename/recycle operations. Ctrl+F filters loaded media; F5 refreshes; F2 renames; Delete sends a video to the Recycle Bin. See [implementation and validation](../tests/mediabrowser/PRODUCT-POLISH.md).

@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserText.h"
 #include "Misc.h"
 #include "MediaBrowserWnd.h"
 #include "MediaBrowserPath.h"
@@ -133,8 +134,8 @@ void CMediaBrowserWnd::ApplyFilter()
 	for (size_t i = 0; i < count; ++i) {
 		if (m_searchResults.AddString(matches[i].first) >= 0) m_searchIds.push_back(matches[i].second);
 	}
-	if (matches.size() > count) m_searchResults.AddString(L"结果超过 1000 项，请缩小筛选范围");
-	if (matches.empty()) m_searchResults.AddString(L"未找到匹配的已加载视频");
+	if (matches.size() > count) m_searchResults.AddString(BrowserText(IDS_MB_FILTER_LIMIT));
+	if (matches.empty()) m_searchResults.AddString(BrowserText(IDS_MB_FILTER_EMPTY));
 	if (!m_searchIds.empty()) {
 		const auto selected = std::find(m_searchIds.begin(), m_searchIds.end(), selectedId);
 		if (selected != m_searchIds.end()) m_searchResults.SetCurSel(static_cast<int>(std::distance(m_searchIds.begin(), selected)));
