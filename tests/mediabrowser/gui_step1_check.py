@@ -52,6 +52,7 @@ TVM_GETNEXTITEM = 0x110A
 TVM_EXPAND = 0x1102
 TVM_SELECTITEM = 0x110B
 TVM_GETITEMSTATE = 0x1127
+TVM_GETITEMW = 0x113E
 TVE_EXPAND = 2
 TVGN_ROOT, TVGN_NEXT, TVGN_CHILD, TVGN_CARET = 0, 1, 4, 9
 VK_F5 = 0x74
@@ -290,6 +291,53 @@ def main():
     sys.exit(1 if failed else 0)
 
 
+class TVITEMW(ctypes.Structure):
+    _fields_ = [
+        ("mask", wt.UINT), ("hItem", ctypes.c_void_p),
+        ("state", wt.UINT), ("stateMask", wt.UINT),
+        ("pszText", ctypes.c_void_p), ("cchTextMax", ctypes.c_int),
+        ("iImage", ctypes.c_int), ("iSelectedImage", ctypes.c_int),
+        ("cChildren", ctypes.c_int), ("lParam", ctypes.c_ssize_t),
+    ]
+
+
+def tree_text(tree, item):
+    """Read a native tree label with memory in the target process (TVM_GETITEMW)."""
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    k32.OpenProcess.restype = wt.HANDLE
+    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
+    k32.VirtualAllocEx.restype = ctypes.c_void_p
+    k32.VirtualFreeEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD]
+    k32.WriteProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+    k32.ReadProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(tree, ctypes.byref(pid))
+    process = k32.OpenProcess(0x0008 | 0x0010 | 0x0020, False, pid.value)
+    if not process:
+        raise OSError("OpenProcess for tree inspection failed")
+    address = None
+    try:
+        text = ctypes.create_unicode_buffer(2048)
+        size = ctypes.sizeof(TVITEMW)
+        address = k32.VirtualAllocEx(process, None, size + ctypes.sizeof(text), 0x3000, 4)
+        if not address:
+            raise OSError("VirtualAllocEx for tree inspection failed")
+        data = TVITEMW(mask=1, hItem=item, pszText=address + size, cchTextMax=len(text))
+        if not k32.WriteProcessMemory(process, address, ctypes.byref(data), size, None):
+            raise OSError("WriteProcessMemory for tree inspection failed")
+        if not user32.SendMessageW(tree, TVM_GETITEMW, 0, address):
+            return ""
+        if not k32.ReadProcessMemory(process, address + size, text, ctypes.sizeof(text), None):
+            raise OSError("ReadProcessMemory for tree inspection failed")
+        return text.value
+    finally:
+        if address:
+            k32.VirtualFreeEx(process, address, 0, 0x8000)
+        k32.CloseHandle(process)
+
+
 def tree_children(tree, parent=0):
     item = user32.SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CHILD if parent else TVGN_ROOT, parent)
     rows = []
@@ -314,18 +362,22 @@ def check_async_tree(tree, fixture):
     if len(roots) != 3:
         return
     first, second, offline = roots
-    check("first root lazily enumerated", wait_for(lambda: len(tree_children(tree, first)) == 43))
+    check("root display names and order preserved", [tree_text(tree, r) for r in roots] == ["Primary", "Secondary", "Offline"])
+    check("first root lazily enumerated", wait_for(lambda: len(tree_children(tree, first)) == 43 and all(tree_text(tree, x) != "正在加载…" for x in tree_children(tree, first))))
     children = tree_children(tree, first)
-    check("unexpanded second root remains placeholder", len(tree_children(tree, second)) == 1)
+    check("unexpanded second root remains placeholder", [tree_text(tree, x) for x in tree_children(tree, second)] == ["展开以加载"])
     if len(children) != 43:
         return
+    names = [tree_text(tree, item) for item in children]
+    check("non-video files filtered", not any(name in names for name in ("notes.txt", "audio.mp3", "subtitles.srt")))
+    check("directories listed before media files", all(not name.endswith(".mkv") for name in names[:3]) and all(name.endswith(".mkv") for name in names[3:]))
     folder = children[0]
     user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, folder)
-    check("folder expands asynchronously", wait_for(lambda: len(tree_children(tree, folder)) == 12))
+    check("folder expands asynchronously", wait_for(lambda: len(tree_children(tree, folder)) == 12 and all(tree_text(tree, x).endswith(".mkv") for x in tree_children(tree, folder))))
     user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, second)
-    check("independent root expands asynchronously", wait_for(lambda: len(tree_children(tree, second)) == 3))
+    check("independent root expands asynchronously", wait_for(lambda: [tree_text(tree, x) for x in tree_children(tree, second)] == ["Episode1.mkv", "Episode2.mkv", "Episode10.mkv"]))
     user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, offline)
-    check("missing root stays present", wait_for(lambda: len(tree_children(tree, offline)) == 1))
+    check("missing root reports access error", wait_for(lambda: any(tree_text(tree, x).startswith("无法访问") for x in tree_children(tree, offline))))
     # Reconcile an actual on-disk change. The root and an existing child must
     # retain their handles; the unrelated second root must not be rebuilt.
     old_children = set(children)
@@ -333,12 +385,12 @@ def check_async_tree(tree, fixture):
     open(new_file, "w").close()
     user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, first)
     user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
-    check("F5 discovers new file", wait_for(lambda: len(tree_children(tree, first)) == 44))
+    check("F5 discovers new file", wait_for(lambda: len(tree_children(tree, first)) == 44 and "new episode 99.mkv" in [tree_text(tree, x) for x in tree_children(tree, first)] and all(tree_text(tree, x) != "正在加载…" for x in tree_children(tree, first))))
     check("refresh retains existing handles", old_children.issubset(set(tree_children(tree, first))))
     check("refresh retains other roots", tree_children(tree) == roots)
     os.remove(new_file)
     user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
-    check("F5 removes deleted file", wait_for(lambda: len(tree_children(tree, first)) == 43))
+    check("F5 removes deleted file", wait_for(lambda: len(tree_children(tree, first)) == 43 and set(tree_children(tree, first)) == old_children))
     check("refresh retains expanded child directory", len(tree_children(tree, folder)) == 12)
 
 
