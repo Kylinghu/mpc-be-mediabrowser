@@ -737,7 +737,9 @@ public:
 	// Media browser drawer (Step 1)
 	bool			bMediaBrowserEnabled;
 	int				iMediaBrowserWidthDIP;
-	CStringW		strMediaBrowserRoot;
+	CStringW		strMediaBrowserRoot; // legacy migration only
+	std::vector<std::pair<CStringW, CStringW>> mediaBrowserRoots; // path, display name
+	bool bMediaBrowserPlaySiblings = false;
 
 	// OSD
 	union {
@@ -911,6 +913,7 @@ public:
 	void			ResetSettings();
 	void			LoadSettings(bool bForce = false);
 	void			SaveSettings();
+	void SaveMediaBrowserRoots();
 	void			SaveExternalFilters();
 
 	CDVBChannel*	FindChannelByPref(int nPrefNumber);
