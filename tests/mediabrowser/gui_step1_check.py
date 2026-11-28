@@ -13,6 +13,8 @@ import os
 import subprocess
 import sys
 import time
+import tempfile
+import shutil
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()  # match the player's physical coordinates on scaled displays
@@ -47,19 +49,30 @@ WHEEL = 0x0800
 SIF_ALL = 0x17
 SB_VERT = 1
 TVM_GETNEXTITEM = 0x110A
+TVM_EXPAND = 0x1102
+TVM_SELECTITEM = 0x110B
+TVM_GETITEMSTATE = 0x1127
+TVE_EXPAND = 2
+TVGN_ROOT, TVGN_NEXT, TVGN_CHILD, TVGN_CARET = 0, 1, 4, 9
+VK_F5 = 0x74
 ID_TOGGLE = 1205      # ID_VIEW_MEDIABROWSER_TOGGLE
 ID_ENABLE = 1204      # ID_VIEW_MEDIABROWSER_ENABLE
 
 SMOKE_INI = ("[Settings]\r\nMediaBrowserEnabled=1\r\nMediaBrowserWidthDIP=340\r\n"
-             "MediaBrowserRoot=%s\r\n"
+             "MediaBrowserRootCount=3\r\n"
+             "MediaBrowserRoot0=%s\r\nMediaBrowserRootName0=Primary\r\n"
+             "MediaBrowserRoot1=%s\r\nMediaBrowserRootName1=Secondary\r\n"
+             "MediaBrowserRoot2=%s\r\nMediaBrowserRootName2=Offline\r\n"
              "[Audio]\r\nVolume=50\r\n")
 
 def make_smoke_fixture(root):
-    """Local media-named fixture tree: 20 root files + 3 folders x 12 files."""
+    """Local media-named fixture tree: 40 root files + 3 folders x 12 files."""
     import os as _os
     _os.makedirs(root, exist_ok=True)
-    for i in range(1, 21):
+    for i in range(1, 41):
         open(_os.path.join(root, "根目录影片 %02d [1080p].mkv" % i), "w").close()
+    for name in ("notes.txt", "audio.mp3", "subtitles.srt"):
+        open(_os.path.join(root, name), "w").close()
     for sub in ("剧集 A", "剧集 B", "剧场版"):
         d = _os.path.join(root, sub)
         _os.makedirs(d, exist_ok=True)
@@ -236,14 +249,21 @@ def main():
     if os.path.isfile(ini):
         with open(ini, "rb") as f:
             original_ini = f.read()
-    fixture = os.path.join(exe_dir, "smoke_media")
+    # Never create test files in a user-selected media library.
+    fixture_dir = tempfile.mkdtemp(prefix="mpcbe-browser-smoke-")
+    fixture = os.path.join(fixture_dir, "primary")
+    secondary = os.path.join(fixture_dir, "secondary")
+    missing = os.path.join(fixture_dir, "offline")
     make_smoke_fixture(fixture)
+    os.makedirs(secondary)
+    for n in (1, 2, 10):
+        open(os.path.join(secondary, "Episode%d.mkv" % n), "w").close()
     proc = None
     try:
         with open(ini, "w", encoding="utf-8", newline="") as f:
-            f.write(SMOKE_INI % fixture)
+            f.write(SMOKE_INI % (fixture, secondary, missing))
         proc = subprocess.Popen([exe], cwd=exe_dir)
-        run_checks(proc)
+        run_checks(proc, fixture)
     finally:
         try:
             if proc is not None and proc.poll() is None:
@@ -261,6 +281,7 @@ def main():
                     f.write(original_ini)
             elif os.path.isfile(ini):
                 os.remove(ini)
+            shutil.rmtree(fixture_dir, ignore_errors=True)
 
     failed = [r for r in results if not r[1]]
     print("\n%d checks, %d failed" % (len(results), len(failed)))
@@ -269,7 +290,59 @@ def main():
     sys.exit(1 if failed else 0)
 
 
-def run_checks(proc):
+def tree_children(tree, parent=0):
+    item = user32.SendMessageW(tree, TVM_GETNEXTITEM, TVGN_CHILD if parent else TVGN_ROOT, parent)
+    rows = []
+    while item:
+        rows.append(item)
+        item = user32.SendMessageW(tree, TVM_GETNEXTITEM, TVGN_NEXT, item)
+    return rows
+
+
+def wait_for(predicate, timeout=3.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        time.sleep(0.025)
+    return False
+
+
+def check_async_tree(tree, fixture):
+    roots = tree_children(tree)
+    check("three persisted roots loaded without enumerating all", len(roots) == 3)
+    if len(roots) != 3:
+        return
+    first, second, offline = roots
+    check("first root lazily enumerated", wait_for(lambda: len(tree_children(tree, first)) == 43))
+    children = tree_children(tree, first)
+    check("unexpanded second root remains placeholder", len(tree_children(tree, second)) == 1)
+    if len(children) != 43:
+        return
+    folder = children[0]
+    user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, folder)
+    check("folder expands asynchronously", wait_for(lambda: len(tree_children(tree, folder)) == 12))
+    user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, second)
+    check("independent root expands asynchronously", wait_for(lambda: len(tree_children(tree, second)) == 3))
+    user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, offline)
+    check("missing root stays present", wait_for(lambda: len(tree_children(tree, offline)) == 1))
+    # Reconcile an actual on-disk change. The root and an existing child must
+    # retain their handles; the unrelated second root must not be rebuilt.
+    old_children = set(children)
+    new_file = os.path.join(fixture, "new episode 99.mkv")
+    open(new_file, "w").close()
+    user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, first)
+    user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
+    check("F5 discovers new file", wait_for(lambda: len(tree_children(tree, first)) == 44))
+    check("refresh retains existing handles", old_children.issubset(set(tree_children(tree, first))))
+    check("refresh retains other roots", tree_children(tree) == roots)
+    os.remove(new_file)
+    user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
+    check("F5 removes deleted file", wait_for(lambda: len(tree_children(tree, first)) == 43))
+    check("refresh retains expanded child directory", len(tree_children(tree, folder)) == 12)
+
+
+def run_checks(proc, fixture):
     time.sleep(6)
     main_hwnd = None
     for _ in range(50):
@@ -452,6 +525,8 @@ def run_checks(proc):
               slider is not None and volume_before == volume_after,
               "%s -> %s" % (volume_before, volume_after))
     check("drawer stays visible after wheel", user32.IsWindowVisible(dw))
+    if tree:
+        check_async_tree(tree, fixture)
 
     # 7. shortcut-open stays open; toggle closes
     move_cursor(center_x, band_y)
@@ -503,6 +578,8 @@ def run_checks(proc):
         time.sleep(0.2)
         move_cursor(band_x, band_y)
         check("drawer works after re-enable", wait_visible(dw2, 0.8))
+        recreated_tree = find_tree(dw2)
+        check("multi-root settings survive drawer recreation", bool(recreated_tree) and len(tree_children(recreated_tree)) == 3)
 
     user32.PostMessageW(main_hwnd, WM_CLOSE, 0, 0)
     time.sleep(2)
