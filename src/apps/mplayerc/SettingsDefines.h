@@ -368,6 +368,8 @@
 #define IDS_RS_MEDIABROWSER_ENABLED			L"MediaBrowserEnabled"
 #define IDS_RS_MEDIABROWSER_WIDTHDIP		L"MediaBrowserWidthDIP"
 #define IDS_RS_MEDIABROWSER_ROOT			L"MediaBrowserRoot"
+#define IDS_RS_MEDIABROWSER_ROOTCOUNT		L"MediaBrowserRootCount"
+#define IDS_RS_MEDIABROWSER_SIBLINGS		L"MediaBrowserPlaySiblings"
 
 #define IDS_RS_DLGPROPX						L"DlgPropX"
 #define IDS_RS_DLGPROPY						L"DlgPropY"
