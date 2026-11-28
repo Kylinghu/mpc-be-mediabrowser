@@ -4942,6 +4942,7 @@ void CMainFrame::OnFilePostOpenMedia(std::unique_ptr<OpenMediaData>& pOMD)
 	m_CMediaControls.Update();
 
 	m_bOpening = false;
+	m_wndMediaBrowser.OnPlaybackChanged(GetCurFileName());
 }
 
 void CMainFrame::OnFilePostCloseMedia()
@@ -4950,6 +4951,7 @@ void CMainFrame::OnFilePostCloseMedia()
 
 	SetPlaybackMode(PM_NONE);
 	SetLoadState(MLS_CLOSED);
+	m_wndMediaBrowser.OnPlaybackChanged(CStringW());
 
 	if (!m_bFullScreen) {
 		StopAutoHideCursor();
