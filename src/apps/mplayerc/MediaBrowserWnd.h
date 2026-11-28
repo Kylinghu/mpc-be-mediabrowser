@@ -232,6 +232,8 @@ public:
 	void OnViewRectChanged();
 	void OnPlaybackChanged(const CStringW& path);
 	bool IsEditingRootLabel() const { return m_labelEditing; }
+	bool OwnsKeyboardWindow(HWND hwnd) const { return ::IsWindow(m_hWnd) && (hwnd == m_hWnd || ::IsChild(m_hWnd, hwnd)); }
+	BOOL HandleBrowserKey(MSG* msg);
 
 	// settings changed (width / theme / DPI / enable)
 	void OnSettingsChanged();
