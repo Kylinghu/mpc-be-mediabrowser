@@ -169,14 +169,22 @@ namespace {
 	{
 		if (suffix.IsEmpty()) return true;
 		if (suffix[0] != L'.') return false;
-		suffix = suffix.Mid(1);
-		int pos = 0;
-		while (pos >= 0) {
-			CStringW token = suffix.Tokenize(L".", pos);
+		// Tokenize sets the position to the string end after the final
+		// token, so a Tokenize loop always observes an extra empty token
+		// and would reject every valid suffix. Split on '.' directly
+		// instead; consecutive dots yield empty segments and are rejected.
+		int start = 1;
+		while (start <= suffix.GetLength()) {
+			int end = suffix.Find(L'.', start);
+			if (end < 0) end = suffix.GetLength();
+			CStringW token = suffix.Mid(start, end - start);
 			token.MakeLower();
 			if (token.IsEmpty()) return false;
 			if (token == L"forced" || token == L"default" || token == L"sdh" || token == L"hi"
-					|| token == L"cc" || token == L"chs" || token == L"cht") continue;
+					|| token == L"cc" || token == L"chs" || token == L"cht") {
+				start = end + 1;
+				continue;
+			}
 			// BCP-47-style language plus optional region/script (en, zh-CN,
 			// zh-Hans, eng). Delimiters and length are intentionally narrow.
 			const int dash = token.Find(L'-');
@@ -189,6 +197,7 @@ namespace {
 				for (int i = 0; i < region.GetLength(); ++i)
 					if (region[i] < L'a' || region[i] > L'z') return false;
 			}
+			start = end + 1;
 		}
 		return true;
 	}
