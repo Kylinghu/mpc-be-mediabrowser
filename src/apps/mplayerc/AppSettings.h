@@ -740,6 +740,10 @@ public:
 	CStringW		strMediaBrowserRoot; // legacy migration only
 	std::vector<std::pair<CStringW, CStringW>> mediaBrowserRoots; // path, display name
 	bool bMediaBrowserPlaySiblings = false;
+	bool bMediaBrowserPinned = false;
+	bool bMediaBrowserFollowPlayback = true;
+	bool bMediaBrowserAnimate = true;
+	bool bMediaBrowserHover = true;
 
 	// OSD
 	union {
