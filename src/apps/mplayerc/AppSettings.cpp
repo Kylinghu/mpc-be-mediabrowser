@@ -784,6 +784,8 @@ void CAppSettings::ResetSettings()
 	bMediaBrowserEnabled = false;
 	iMediaBrowserWidthDIP = 340;
 	strMediaBrowserRoot.Empty();
+	mediaBrowserRoots.clear();
+	bMediaBrowserPlaySiblings = false;
 
 	// Save analog capture settings
 	iDefaultCaptureDevice = 0;
@@ -1472,6 +1474,22 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, bMediaBrowserEnabled);
 	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_WIDTHDIP, iMediaBrowserWidthDIP, 220, 600);
 	profile.ReadString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, strMediaBrowserRoot);
+	mediaBrowserRoots.clear();
+	int rootCount = -1;
+	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOTCOUNT, rootCount);
+	if (rootCount < 0) {
+		if (!strMediaBrowserRoot.IsEmpty()) mediaBrowserRoots.emplace_back(strMediaBrowserRoot, CStringW());
+	} else {
+		for (int i = 0; i < std::min(rootCount, 256); ++i) {
+			CStringW key, path, name;
+			key.Format(L"MediaBrowserRoot%d", i);
+			profile.ReadString(IDS_R_SETTINGS, key, path);
+			key.Format(L"MediaBrowserRootName%d", i);
+			profile.ReadString(IDS_R_SETTINGS, key, name);
+			if (!path.IsEmpty()) mediaBrowserRoots.emplace_back(path, name);
+		}
+	}
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_SIBLINGS, bMediaBrowserPlaySiblings);
 	iToolbarSize -= iToolbarSize % 4;
 
 	// Save analog capture settings
@@ -1587,6 +1605,23 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 	LoadFormats(false);
 
 	bInitialized = true;
+}
+
+void CAppSettings::SaveMediaBrowserRoots()
+{
+	auto& profile = AfxGetProfile();
+	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOTCOUNT, static_cast<int>(mediaBrowserRoots.size()));
+	for (size_t i = 0; i < mediaBrowserRoots.size(); ++i) {
+		CStringW key;
+		key.Format(L"MediaBrowserRoot%d", static_cast<int>(i));
+		profile.WriteString(IDS_R_SETTINGS, key, mediaBrowserRoots[i].first);
+		key.Format(L"MediaBrowserRootName%d", static_cast<int>(i));
+		profile.WriteString(IDS_R_SETTINGS, key, mediaBrowserRoots[i].second);
+	}
+	// Keep legacy readers working with the first root; RootCount is authoritative.
+	strMediaBrowserRoot = mediaBrowserRoots.empty() ? CStringW() : mediaBrowserRoots.front().first;
+	profile.WriteString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, strMediaBrowserRoot);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_SIBLINGS, bMediaBrowserPlaySiblings);
 }
 
 void CAppSettings::SaveSettings()
@@ -1829,7 +1864,7 @@ void CAppSettings::SaveSettings()
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_USE_FLYBAR_ONTOP, fFlybarOnTop);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ENABLED, bMediaBrowserEnabled);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_WIDTHDIP, iMediaBrowserWidthDIP);
-	profile.WriteString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, strMediaBrowserRoot);
+	SaveMediaBrowserRoots();
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_PLAYLISTFONTPERCENT, iPlsFontPercent);
 	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_TOOLBAR_SIZE, iToolbarSize);
 
