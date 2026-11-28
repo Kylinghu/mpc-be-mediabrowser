@@ -19,9 +19,11 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserPath.h"
 #include "MediaBrowserModel.h"
 
 #include <algorithm>
+#include <map>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -30,11 +32,12 @@
 
 struct CMediaBrowserModel::State {
 	std::mutex mutex;
-	std::deque<Request> jobs;
+	std::deque<Request> jobs[2]; // local and remote I/O cannot starve one another
+	std::map<uint64_t, std::shared_ptr<std::atomic_bool>> pending;
 	std::vector<Result> results;
 	HWND target = nullptr;
 	UINT message = 0;
-	unsigned workers = 0;
+	unsigned workers[2] = {};
 	bool stopped = false;
 };
 
@@ -46,7 +49,7 @@ CMediaBrowserModel::~CMediaBrowserModel()
 void CMediaBrowserModel::Start(HWND target, UINT message)
 {
 	Stop();
-	if (!m_state) m_state = std::make_shared<State>();
+	m_state = std::make_shared<State>(); // never reanimate an old session
 	std::lock_guard<std::mutex> lock(m_state->mutex);
 	m_state->target = target;
 	m_state->message = message;
@@ -60,7 +63,9 @@ void CMediaBrowserModel::Stop()
 	std::lock_guard<std::mutex> lock(state->mutex);
 	state->stopped = true;
 	state->target = nullptr;
-	state->jobs.clear();
+	for (auto& pair : state->pending) pair.second->store(true);
+	state->pending.clear();
+	for (auto& lane : state->jobs) lane.clear();
 	state->results.clear();
 	// A blocked filesystem call may not return promptly. Workers own only
 	// State and immutable requests, and never capture the browser or frame.
@@ -70,17 +75,45 @@ bool CMediaBrowserModel::Submit(Request request)
 {
 	auto state = m_state;
 	if (!state) return false;
+	// UNC and mapped network drives use the remote lane. Avoid a filesystem
+	// enumeration or existence probe on the submitting (UI) thread.
+	unsigned lane = request.path.rfind(L"\\\\", 0) == 0 ? 1 : 0;
+	if (!lane && request.path.size() >= 3 && request.path[1] == L':' && request.path[2] == L'\\') {
+		const auto root = request.path.substr(0, 3);
+		lane = ::GetDriveTypeW(root.c_str()) == DRIVE_REMOTE ? 1 : 0;
+	}
 	std::lock_guard<std::mutex> lock(state->mutex);
 	if (state->stopped) return false;
-	state->jobs.push_back(std::move(request));
-	if (state->workers < 2) {
-		++state->workers;
+	const auto id = request.node;
+	auto& queue = state->jobs[lane];
+	auto token = std::make_shared<std::atomic_bool>(false);
+	request.cancelled = token;
+	const auto previous = state->pending.find(id);
+	if (previous != state->pending.end()) previous->second->store(true);
+	for (auto& jobs : state->jobs) {
+		jobs.erase(std::remove_if(jobs.begin(), jobs.end(),
+			[id](const Request& r) { return r.node == id; }), jobs.end());
+	}
+	state->pending[id] = token;
+	if (request.background) queue.push_back(std::move(request));
+	else {
+		const auto firstBackground = std::find_if(queue.begin(), queue.end(),
+			[](const Request& r) { return r.background; });
+		queue.insert(firstBackground, std::move(request));
+	}
+	// One dedicated local worker and two remote workers. No unbounded
+	// thread expansion if the OS is waiting for a disconnected share.
+	const unsigned limit = lane ? 2 : 1;
+	if (state->workers[lane] < limit) {
+		++state->workers[lane];
 		try {
-			std::thread(&CMediaBrowserModel::Worker, state).detach();
+			std::thread(&CMediaBrowserModel::Worker, state, lane).detach();
 		} catch (...) {
-			--state->workers;
-			if (!state->workers) {
-				state->jobs.pop_back();
+			--state->workers[lane];
+			if (!state->workers[lane]) {
+				queue.erase(std::remove_if(queue.begin(), queue.end(),
+					[id](const Request& r) { return r.node == id; }), queue.end());
+				state->pending.erase(id);
 				return false;
 			}
 		}
@@ -93,8 +126,17 @@ void CMediaBrowserModel::Cancel(uint64_t node)
 	auto state = m_state;
 	if (!state) return;
 	std::lock_guard<std::mutex> lock(state->mutex);
-	state->jobs.erase(std::remove_if(state->jobs.begin(), state->jobs.end(),
-		[node](const Request& r) { return r.node == node; }), state->jobs.end());
+	const auto pending = state->pending.find(node);
+	if (pending != state->pending.end()) {
+		pending->second->store(true);
+		state->pending.erase(pending);
+	}
+	for (auto& jobs : state->jobs) {
+		jobs.erase(std::remove_if(jobs.begin(), jobs.end(),
+			[node](const Request& r) { return r.node == node; }), jobs.end());
+	}
+	state->results.erase(std::remove_if(state->results.begin(), state->results.end(),
+		[node](const Result& r) { return r.node == node; }), state->results.end());
 }
 
 std::vector<CMediaBrowserModel::Result> CMediaBrowserModel::TakeResults()
@@ -107,18 +149,18 @@ std::vector<CMediaBrowserModel::Result> CMediaBrowserModel::TakeResults()
 	return results;
 }
 
-void CMediaBrowserModel::Worker(std::shared_ptr<State> state)
+void CMediaBrowserModel::Worker(std::shared_ptr<State> state, unsigned lane)
 {
 	for (;;) {
 		Request request;
 		{
 			std::lock_guard<std::mutex> lock(state->mutex);
-			if (state->stopped || state->jobs.empty()) {
-				--state->workers;
+			if (state->stopped || state->jobs[lane].empty()) {
+				--state->workers[lane];
 				return;
 			}
-			request = std::move(state->jobs.front());
-			state->jobs.pop_front();
+			request = std::move(state->jobs[lane].front());
+			state->jobs[lane].pop_front();
 		}
 		Result result;
 		try {
@@ -129,7 +171,9 @@ void CMediaBrowserModel::Worker(std::shared_ptr<State> state)
 			result.error = ERROR_NOT_ENOUGH_MEMORY;
 		}
 		std::lock_guard<std::mutex> lock(state->mutex);
-		if (!state->stopped) {
+		const auto pending = state->pending.find(request.node);
+		if (pending != state->pending.end() && pending->second == request.cancelled) state->pending.erase(pending);
+		if (!state->stopped && !request.cancelled->load()) {
 			state->results.push_back(std::move(result));
 			::PostMessageW(state->target, state->message, 0, 0);
 		}
@@ -137,13 +181,6 @@ void CMediaBrowserModel::Worker(std::shared_ptr<State> state)
 }
 
 namespace {
-	std::wstring LongPath(const std::wstring& path)
-	{
-		if (path.rfind(L"\\\\?\\", 0) == 0) return path;
-		if (path.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + path.substr(2);
-		if (path.size() >= 3 && path[1] == L':' && path[2] == L'\\') return L"\\\\?\\" + path;
-		return path;
-	}
 }
 
 CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
@@ -151,14 +188,17 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 	Result result;
 	result.node = request.node;
 	result.serial = request.serial;
-	std::wstring base = LongPath(request.path);
+	std::wstring base = MediaBrowserPath::Extended(request.path);
 	std::wstring pattern = base;
 	if (!pattern.empty() && pattern.back() != L'\\') pattern += L'\\';
 	pattern += L'*';
 
 	WIN32_FIND_DATAW fd{};
 	HANDLE find = ::FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd,
-		FindExSearchNameMatch, nullptr, 0);
+		FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+	if (find == INVALID_HANDLE_VALUE && (::GetLastError() == ERROR_INVALID_PARAMETER || ::GetLastError() == ERROR_NOT_SUPPORTED)) {
+		find = ::FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+	}
 	if (find == INVALID_HANDLE_VALUE) {
 		result.error = ::GetLastError();
 		if (result.error == ERROR_FILE_NOT_FOUND) {
@@ -174,19 +214,26 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 	} guard{find};
 
 	do {
+		if (request.cancelled && request.cancelled->load()) {
+			result.error = ERROR_CANCELLED;
+			result.entries.clear();
+			return result;
+		}
 		std::wstring name = fd.cFileName;
 		if (name == L"." || name == L"..") continue;
 		const bool folder = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		const uint64_t modified = (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+		const uint64_t size = (uint64_t(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
 		if (folder) {
 			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-				result.entries.push_back({std::move(name), true});
+				result.entries.push_back({std::move(name), true, modified, 0});
 		} else {
 			const auto dot = name.rfind(L'.');
 			if (dot == std::wstring::npos) continue;
 			auto ext = name.substr(dot + 1);
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
 			if (request.videoExtensions.count(ext))
-				result.entries.push_back({std::move(name), false});
+				result.entries.push_back({std::move(name), false, modified, size});
 		}
 	} while (::FindNextFileW(find, &fd));
 	const DWORD error = ::GetLastError();
@@ -195,10 +242,129 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 		result.entries.clear(); // don't apply a partial enumeration as a deletion
 		return result;
 	}
-	std::sort(result.entries.begin(), result.entries.end(), [](const Entry& a, const Entry& b) {
+	std::sort(result.entries.begin(), result.entries.end(), [sort = request.sort](const Entry& a, const Entry& b) {
 		if (a.folder != b.folder) return a.folder;
+		if (sort == SortMode::Modified && a.modified != b.modified) return a.modified > b.modified;
+		if (sort == SortMode::Size && !a.folder && a.size != b.size) return a.size > b.size;
 		const int order = ::StrCmpLogicalW(a.name.c_str(), b.name.c_str());
 		return order ? order < 0 : a.name < b.name;
 	});
 	return result;
+}
+
+struct CMediaBrowserWatch::State {
+	std::mutex mutex;
+	HANDLE wake = ::CreateEventW(nullptr, FALSE, FALSE, nullptr);
+	HWND target = nullptr;
+	UINT message = 0;
+	bool stopped = false;
+	std::vector<Directory> directories;
+	std::set<uint64_t> changes;
+	~State() { if (wake) ::CloseHandle(wake); }
+};
+
+CMediaBrowserWatch::~CMediaBrowserWatch() { Stop(); }
+
+void CMediaBrowserWatch::Start(HWND target, UINT message)
+{
+	Stop();
+	auto state = std::make_shared<State>();
+	if (!state->wake) return;
+	state->target = target;
+	state->message = message;
+	try {
+		std::thread(&CMediaBrowserWatch::Watch, state).detach();
+		m_state = std::move(state);
+	} catch (...) {}
+}
+
+void CMediaBrowserWatch::Stop()
+{
+	auto state = std::move(m_state);
+	if (!state) return;
+	std::lock_guard<std::mutex> lock(state->mutex);
+	state->stopped = true;
+	state->target = nullptr;
+	::SetEvent(state->wake);
+}
+
+void CMediaBrowserWatch::SetDirectories(std::vector<Directory> directories)
+{
+	auto state = m_state;
+	if (!state) return;
+	std::lock_guard<std::mutex> lock(state->mutex);
+	if (state->stopped || state->directories == directories) return;
+	state->directories = std::move(directories);
+	::SetEvent(state->wake);
+}
+
+std::set<uint64_t> CMediaBrowserWatch::TakeChanges()
+{
+	auto state = m_state;
+	if (!state) return {};
+	std::lock_guard<std::mutex> lock(state->mutex);
+	std::set<uint64_t> changes;
+	changes.swap(state->changes);
+	return changes;
+}
+
+void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
+{
+	struct Watched {
+		std::wstring path;
+		HANDLE handle = INVALID_HANDLE_VALUE;
+	};
+	std::map<uint64_t, Watched> watched;
+	for (;;) {
+		std::vector<HANDLE> handles{state->wake};
+		std::vector<uint64_t> ids;
+		for (const auto& pair : watched) {
+			handles.push_back(pair.second.handle);
+			ids.push_back(pair.first);
+		}
+		const DWORD signaled = ::WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
+		if (signaled == WAIT_OBJECT_0) {
+			std::vector<Directory> directories;
+			{
+				std::lock_guard<std::mutex> lock(state->mutex);
+				if (state->stopped) break;
+				directories = state->directories;
+			}
+			for (auto it = watched.begin(); it != watched.end();) {
+				const auto retained = std::find_if(directories.begin(), directories.end(), [&](const Directory& d) {
+					return d.first == it->first && d.second == it->second.path;
+				});
+				if (retained != directories.end()) ++it;
+				else {
+					::FindCloseChangeNotification(it->second.handle);
+					it = watched.erase(it);
+				}
+			}
+			for (const auto& directory : directories) {
+				if (watched.size() >= 16 || watched.count(directory.first)) continue;
+				const auto& path = directory.second;
+				if (path.size() < 3 || path[1] != L':' || path[2] != L'\\'
+						|| ::GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) continue;
+				HANDLE handle = ::FindFirstChangeNotificationW(MediaBrowserPath::Extended(path).c_str(), FALSE,
+					FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+				if (handle != INVALID_HANDLE_VALUE) watched.emplace(directory.first, Watched{path, handle});
+			}
+			continue;
+		}
+		if (signaled < WAIT_OBJECT_0 + 1 || signaled >= WAIT_OBJECT_0 + handles.size()) break;
+		const auto id = ids[signaled - WAIT_OBJECT_0 - 1];
+		auto it = watched.find(id);
+		if (it == watched.end()) continue;
+		if (!::FindNextChangeNotification(it->second.handle)) {
+			::FindCloseChangeNotification(it->second.handle);
+			watched.erase(it);
+		}
+		std::lock_guard<std::mutex> lock(state->mutex);
+		if (!state->stopped) {
+			const bool notify = state->changes.empty();
+			state->changes.insert(id);
+			if (notify) ::PostMessageW(state->target, state->message, 0, 0);
+		}
+	}
+	for (const auto& pair : watched) ::FindCloseChangeNotification(pair.second.handle);
 }

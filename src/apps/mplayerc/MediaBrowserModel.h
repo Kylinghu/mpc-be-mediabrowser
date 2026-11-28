@@ -21,6 +21,7 @@
 #pragma once
 
 #include <memory>
+#include <atomic>
 #include <string>
 #include <vector>
 #include <set>
@@ -31,15 +32,21 @@
 class CMediaBrowserModel
 {
 public:
+	enum class SortMode { Name, Modified, Size };
 	struct Entry {
 		std::wstring name;
 		bool folder = false;
+		uint64_t modified = 0;
+		uint64_t size = 0;
 	};
 	struct Request {
 		uint64_t node = 0;
 		uint64_t serial = 0;
 		std::wstring path;
 		std::set<std::wstring> videoExtensions;
+		bool background = false;
+		SortMode sort = SortMode::Name;
+		std::shared_ptr<std::atomic_bool> cancelled;
 	};
 	struct Result {
 		uint64_t node = 0;
@@ -59,6 +66,24 @@ public:
 private:
 	struct State;
 	std::shared_ptr<State> m_state;
-	static void Worker(std::shared_ptr<State> state);
+	static void Worker(std::shared_ptr<State> state, unsigned lane);
 	static Result Scan(const Request& request);
+};
+
+// A single notification thread monitors only a small viewport-driven set
+// of fixed-drive directories. No recursive scan or polling of the disk.
+class CMediaBrowserWatch
+{
+public:
+	using Directory = std::pair<uint64_t, std::wstring>;
+	~CMediaBrowserWatch();
+	void Start(HWND target, UINT message);
+	void Stop();
+	void SetDirectories(std::vector<Directory> directories);
+	std::set<uint64_t> TakeChanges();
+
+private:
+	struct State;
+	std::shared_ptr<State> m_state;
+	static void Watch(std::shared_ptr<State> state);
 };

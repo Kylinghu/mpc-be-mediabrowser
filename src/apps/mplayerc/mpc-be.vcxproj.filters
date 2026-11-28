@@ -207,6 +207,18 @@
     <ClCompile Include="MediaBrowserWnd.cpp">
       <Filter>Toolbars</Filter>
     </ClCompile>
+    <ClCompile Include="MediaBrowserHost.cpp">
+      <Filter>Toolbars</Filter>
+    </ClCompile>
+    <ClCompile Include="MediaBrowserTree.cpp">
+      <Filter>Toolbars</Filter>
+    </ClCompile>
+    <ClCompile Include="MediaBrowserCommands.cpp">
+      <Filter>Toolbars</Filter>
+    </ClCompile>
+    <ClCompile Include="MediaBrowserSearch.cpp">
+      <Filter>Toolbars</Filter>
+    </ClCompile>
     <ClCompile Include="PlayerFlyBar.cpp">
       <Filter>Toolbars</Filter>
     </ClCompile>
@@ -693,6 +705,15 @@
       <Filter>Toolbars</Filter>
     </ClInclude>
     <ClInclude Include="MediaBrowserWnd.h">
+      <Filter>Toolbars</Filter>
+    </ClInclude>
+    <ClInclude Include="MediaBrowserHost.h">
+      <Filter>Toolbars</Filter>
+    </ClInclude>
+    <ClInclude Include="MediaBrowserMotion.h">
+      <Filter>Toolbars</Filter>
+    </ClInclude>
+    <ClInclude Include="MediaBrowserPath.h">
       <Filter>Toolbars</Filter>
     </ClInclude>
     <ClInclude Include="PlayerFlyBar.h">

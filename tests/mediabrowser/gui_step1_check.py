@@ -384,9 +384,9 @@ def check_async_tree(tree, fixture):
         return
     first, second, offline = roots
     check("root display names and order preserved", [tree_text(tree, r) for r in roots] == ["Primary", "Secondary", "Offline"])
-    check("first root lazily enumerated", wait_for(lambda: len(tree_children(tree, first)) == 43 and all(tree_text(tree, x) != "正在加载…" for x in tree_children(tree, first))))
+    check("first root lazily enumerated", wait_for(lambda: len(tree_children(tree, first)) == 43 and all(tree_text(tree, x) not in ("正在加载…", "Loading…") for x in tree_children(tree, first))))
     children = tree_children(tree, first)
-    check("unexpanded second root remains placeholder", [tree_text(tree, x) for x in tree_children(tree, second)] == ["展开以加载"])
+    check("unexpanded second root remains placeholder", [tree_text(tree, x) for x in tree_children(tree, second)] in (["展开以加载"], ["Expand to load"]))
     if len(children) != 43:
         return
     names = [tree_text(tree, item) for item in children]
@@ -398,7 +398,7 @@ def check_async_tree(tree, fixture):
     user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, second)
     check("independent root expands asynchronously", wait_for(lambda: [tree_text(tree, x) for x in tree_children(tree, second)] == ["Episode1.mkv", "Episode2.mkv", "Episode10.mkv"]))
     user32.SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, offline)
-    check("missing root reports access error", wait_for(lambda: any(tree_text(tree, x).startswith("无法访问") for x in tree_children(tree, offline))))
+    check("missing root reports access error", wait_for(lambda: any(tree_text(tree, x).startswith(("无法访问", "Cannot access")) for x in tree_children(tree, offline))))
     # Reconcile an actual on-disk change. The root and an existing child must
     # retain their handles; the unrelated second root must not be rebuilt.
     old_children = set(children)
@@ -406,7 +406,7 @@ def check_async_tree(tree, fixture):
     open(new_file, "w").close()
     user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, first)
     user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
-    check("F5 discovers new file", wait_for(lambda: len(tree_children(tree, first)) == 44 and "new episode 99.mkv" in [tree_text(tree, x) for x in tree_children(tree, first)] and all(tree_text(tree, x) != "正在加载…" for x in tree_children(tree, first))))
+    check("F5 discovers new file", wait_for(lambda: len(tree_children(tree, first)) == 44 and "new episode 99.mkv" in [tree_text(tree, x) for x in tree_children(tree, first)] and all(tree_text(tree, x) not in ("正在加载…", "Loading…") for x in tree_children(tree, first))))
     check("refresh retains existing handles", old_children.issubset(set(tree_children(tree, first))))
     check("refresh retains other roots", tree_children(tree) == roots)
     os.remove(new_file)
@@ -446,7 +446,7 @@ def cancel_delete_dialog(pid):
             return True
         title = ctypes.create_unicode_buffer(128)
         user32.GetWindowTextW(hwnd, title, 128)
-        if title.value == "媒体浏览器" and user32.GetDlgItem(hwnd, 7):
+        if title.value in ("媒体浏览器", "Media Browser") and user32.GetDlgItem(hwnd, 7):
             found.append(hwnd)
         return True
     enum_windows(cb)
@@ -464,7 +464,15 @@ def check_file_operations(proc, tree, fixture):
     check("rename target found", bool(old))
     if not old:
         return
+    old_sub = os.path.join(fixture, os.path.splitext(old_name)[0] + ".en.srt")
+    new_sub = os.path.join(fixture, os.path.splitext(new_name)[0] + ".en.srt")
+    unrelated = os.path.join(fixture, os.path.splitext(old_name)[0] + "-unrelated.srt")
+    for sidecar in (old_sub, unrelated):
+        with open(sidecar, "w", encoding="utf-8") as stream:
+            stream.write("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
     check("native file rename editor opens", rename_item(tree, old, new_name))
+    check("associated subtitle renamed", wait_for(lambda: os.path.isfile(new_sub) and not os.path.exists(old_sub)))
+    check("unrelated subtitle preserved", os.path.isfile(unrelated))
     check("rename changes actual disk filename",
           wait_for(lambda: os.path.isfile(os.path.join(fixture, new_name))
                    and not os.path.exists(os.path.join(fixture, old_name))))

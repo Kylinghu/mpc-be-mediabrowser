@@ -20,13 +20,34 @@
 
 #pragma once
 
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+#include <utility>
+
 // Explicit file operations only. Never called from hover, paint or directory scan.
 namespace MediaBrowserFileOps {
 	struct Result {
 		HRESULT hr = E_FAIL;
 		bool cancelled = false;
+		bool rollbackIncomplete = false;
 		bool ok() const { return hr == S_OK && !cancelled; }
 	};
 	Result RecycleVideo(HWND owner, const CStringW& path);
-	Result RenameVideo(const CStringW& path, const CStringW& newName, CStringW& destination);
+	bool ValidRename(const CStringW& path, const CStringW& newName);
+	using RenamedPaths = std::vector<std::pair<CStringW, CStringW>>;
+	Result RenameVideo(const CStringW& path, const CStringW& newName, CStringW& destination, bool renameSubtitles, const std::set<std::wstring>& videoExtensions, RenamedPaths& renamedSubtitles);
+	struct Completion { Result result; CStringW destination; RenamedPaths renamedSubtitles; };
+	class Worker {
+		struct State;
+		std::shared_ptr<State> m_state;
+	public:
+		~Worker();
+		void Start(HWND target, UINT message);
+		void Stop();
+		bool Submit(HWND owner, CStringW path, CStringW name, bool renameSubtitles, std::set<std::wstring> videoExtensions);
+		std::optional<Completion> TakeResult();
+	};
 }

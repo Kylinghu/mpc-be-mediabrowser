@@ -24,6 +24,9 @@
 #include <map>
 #include <deque>
 #include "MediaBrowserModel.h"
+#include "MediaBrowserFileOps.h"
+#include "MediaBrowserHost.h"
+#include "MediaBrowserMotion.h"
 
 class CMainFrame;
 
@@ -44,6 +47,9 @@ private:
 		TIMER_HIDE = 2,
 		TIMER_MOTION = 3,  // armed only during a transition
 		TIMER_TREE_UPDATE = 4, // armed only while applying a result
+		TIMER_FILTER = 5,
+		TIMER_FILE_RESULT = 6,
+		TIMER_WATCH_REFRESH = 7,
 	};
 
 	enum BrowserState {
@@ -54,18 +60,16 @@ private:
 		MBS_CLOSING,
 	};
 
-	static constexpr DWORD SHOW_DELAY_MS = 40;
-	static constexpr DWORD HIDE_DELAY_MS = 70;
+	static constexpr DWORD SHOW_DELAY_MS = 30;
+	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
-	static constexpr double OPEN_MS = 180.0;
-	static constexpr double CLOSE_MS = 150.0;
 	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
-	static constexpr int    HEADER_DIP = 32;     // top bar height
+	static constexpr int    HEADER_DIP = 38;     // top bar height
 	static constexpr int    MIN_WIDTH_DIP = 220;
 	static constexpr int    MAX_WIDTH_DIP = 600;
 
-	CMainFrame* m_pMainFrame = nullptr;
+	std::unique_ptr<IMediaBrowserHost> m_host;
 
 	BrowserState m_state = MBS_HIDDEN;
 	ULONGLONG m_timerDeadline = 0;               // GetTickCount64 deadline of the armed one-shot timer
@@ -80,7 +84,8 @@ private:
 	bool m_manualClosing = false;
 	bool m_motionActive = false;
 	bool m_motionOpening = false;
-	double m_motionPhase = 0.0;
+	MediaBrowserMotion m_motion;
+	std::shared_ptr<int> m_windowSession;
 	std::chrono::steady_clock::time_point m_motionTime{};
 	int m_revealPx = -1;
 	CRect m_motionRect{ 0, 0, 0, 0 };
@@ -90,6 +95,13 @@ private:
 	CRect m_anchorRect = { 0, 0, 0, 0 };         // m_wndView rect in screen coordinates
 
 	CTreeCtrl m_tree;
+	CEdit m_search;
+	CListBox m_searchResults;
+	CBrush m_searchBrush;
+	CImageList m_icons;
+	bool m_searchDirty = false;
+	bool m_filterActive = false;
+	std::vector<uint64_t> m_searchIds;
 	CFont m_font;
 	enum class NodeKind { Root, Folder, Video };
 	enum class LoadState { Unloaded, Loading, Loaded, Failed };
@@ -100,6 +112,7 @@ private:
 		NodeKind kind = NodeKind::Folder;
 		LoadState state = LoadState::Unloaded;
 		uint64_t serial = 0;
+		ULONGLONG lastScan = 0;
 		HTREEITEM status = nullptr;
 	};
 	struct ApplyJob {
@@ -118,7 +131,16 @@ private:
 
 	static constexpr UINT WM_SCAN_READY = WM_APP + 0x511;
 	static constexpr UINT WM_RENAME_READY = WM_APP + 0x512;
+	static constexpr UINT WM_FILE_READY = WM_APP + 0x513;
+	static constexpr UINT WM_WATCH_READY = WM_APP + 0x514;
 	CMediaBrowserModel m_model;
+	CMediaBrowserWatch m_watch;
+	std::set<uint64_t> m_watchDirty;
+	std::deque<CStringW> m_restorePaths;
+	CStringW m_restoreSelection, m_restoreTop;
+	std::set<uint64_t> m_restoreRetried;
+	std::map<std::wstring, REFERENCE_TIME> m_historyPositions;
+	ULONGLONG m_historyTick = 0;
 	std::map<HTREEITEM, Node> m_nodes;
 	std::map<uint64_t, HTREEITEM> m_nodeItems;
 	std::deque<CMediaBrowserModel::Result> m_scanResults;
@@ -132,12 +154,23 @@ private:
 	bool m_menuActive = false;
 	bool m_labelEditing = false;
 	bool m_fileOperationActive = false;
+	bool m_closeAfterFileOperation = false;
+	struct FileChange {
+		CStringW path, sibling;
+		MediaBrowserPlaybackSnapshot playback;
+		uint64_t playbackGeneration = 0;
+		bool current = false, deleting = false, playNext = false;
+	};
+	MediaBrowserFileOps::Worker m_fileWorker;
+	std::unique_ptr<FileChange> m_fileChange;
+	uint64_t m_playbackGeneration = 0;
 	uint64_t m_renameNode = 0;
 	CStringW m_renameName;
 	CStringW m_selectAfterRefresh;
 	bool m_highlightDirty = false;
 	std::set<HTREEITEM> m_highlighted;
 	bool m_locatePending = false;
+	bool m_followSuspended = false;
 	CStringW m_currentPath;
 	std::set<uint64_t> m_locateRetried;
 	std::unique_ptr<PlayIntent> m_playIntent;
@@ -147,12 +180,16 @@ private:
 	void UpdateButtonHover(CPoint point);
 	CRect r_Add = { 0, 0, 0, 0 };
 	CRect r_Refresh = { 0, 0, 0, 0 };
+	CRect r_Locate = { 0, 0, 0, 0 };
 	CRect r_Pin = { 0, 0, 0, 0 };
 	CRect r_Close = { 0, 0, 0, 0 };
 
 	int CalcDisplayWidth() const;                // unified width clamp (pixels)
 	void CalcTopBarRects();
 	void LayoutChildren();
+	void ScheduleFilter();
+	void ApplyFilter();
+	void InitTreeIcons();
 
 	void StartOneShotTimer(const UINT_PTR timerId, const DWORD delayMs);
 	bool TimerExpired(const UINT_PTR timerId) const;
@@ -180,20 +217,24 @@ private:
 	HTREEITEM InsertNode(const CStringW& name, const CStringW& path, NodeKind kind,
 		HTREEITEM parent, HTREEITEM after = TVI_LAST);
 	void SetStatus(HTREEITEM item, LPCWSTR text);
-	void QueueScan(HTREEITEM item);
+	static std::set<std::wstring> VideoExtensions();
+	void QueueScan(HTREEITEM item, bool background = false);
 	void ScheduleTreeUpdate();
 	void StopTreeUpdate();
 	void ApplyTreeBatch();
 	void FinishDirectory(HTREEITEM item, bool success);
 	void OnDrawerOpened();
-	void RefreshTree(bool all = false);
+	void RefreshTree(bool all = false, bool force = true);
+	void SetSortMode(int sort);
 	void AddRootFolder(const CStringW& path);
 	void BrowseForRoot();
 	void RemoveRoot(HTREEITEM item);
 	void DeleteVideo(HTREEITEM item, bool playNext);
 	void ExecuteFileChange(uint64_t id, const CStringW& newName, bool playNext);
+	void FinishFileChange();
+	void EndFileChange();
 	void InvalidateFolder(HTREEITEM item);
-	void ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position);
+	void ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position, const MediaBrowserPlaybackSnapshot* snapshot = nullptr);
 	void UpdateFileNodes(const CStringW& oldPath, const CStringW& newPath);
 	void MoveRoot(HTREEITEM item, int delta);
 	void PlayNode(HTREEITEM item, PlayMode mode);
@@ -203,6 +244,14 @@ private:
 	void UpdateHighlight();
 	void LocateCurrent();
 	void ContinueLocate();
+	HTREEITEM FindOrLoadPath(const CStringW& path, std::set<uint64_t>& retried, bool& waiting);
+	void LoadBrowseState();
+	void SaveBrowseState();
+	void ContinueRestore();
+	void CancelRestore();
+	void UpdateWatch();
+	void ApplyWatchChanges();
+	void RefreshHistory();
 	HTREEITEM ItemById(uint64_t id) const;
 
 	void ScaleFonts();
@@ -233,7 +282,11 @@ public:
 	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
 	void OnPlaybackChanged(const CStringW& path);
+	void CancelPendingPlayback() { m_playIntent.reset(); ++m_playbackGeneration; if (m_host) m_host->OnNativePlaybackCommand(); }
+	bool IsFileOperationActive() const { return m_fileOperationActive; }
+	bool DeferCloseWhileFileOperation() { if (!m_fileOperationActive) return false; m_closeAfterFileOperation = true; return true; }
 	bool IsEditingRootLabel() const { return m_labelEditing; }
+	bool IsSearchInputWindow(HWND hwnd) const { return hwnd && hwnd == m_search.GetSafeHwnd(); }
 	bool OwnsKeyboardWindow(HWND hwnd) const { return ::IsWindow(m_hWnd) && (hwnd == m_hWnd || ::IsChild(m_hWnd, hwnd)); }
 	BOOL HandleBrowserKey(MSG* msg);
 
@@ -250,9 +303,14 @@ protected:
 	afx_msg void OnDestroy();
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 	afx_msg void OnPaint();
+	afx_msg HBRUSH OnCtlColor(CDC* dc, CWnd* wnd, UINT type);
+	afx_msg void OnSearchChange();
+	afx_msg void OnSearchPlay();
+	afx_msg void OnTreeCustomDraw(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg BOOL OnEraseBkgnd(CDC* pDC);
 	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
 	afx_msg void OnMouseLeave();
+	afx_msg void OnDropFiles(HDROP drop);
 	afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
 	afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
 	afx_msg void OnCaptureChanged(CWnd* pWndLostCapture);
@@ -264,6 +322,9 @@ protected:
 	afx_msg void OnTreeDblclk(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg LRESULT OnScanReady(WPARAM, LPARAM);
 	afx_msg LRESULT OnRenameReady(WPARAM, LPARAM);
+	afx_msg LRESULT OnFileReady(WPARAM, LPARAM);
+	afx_msg LRESULT OnWatchReady(WPARAM, LPARAM);
+	afx_msg void OnTreeItemExpanded(NMHDR*, LRESULT*);
 	afx_msg void OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);

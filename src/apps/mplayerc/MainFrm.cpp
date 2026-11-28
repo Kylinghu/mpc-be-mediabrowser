@@ -1020,6 +1020,7 @@ void CMainFrame::OnDestroy()
 
 void CMainFrame::OnClose()
 {
+	if (m_wndMediaBrowser.DeferCloseWhileFileOperation()) return;
 	DLog(L"CMainFrame::OnClose() : start");
 
 	m_bClosingState = true;
@@ -1330,6 +1331,7 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 	if (m_wndMediaBrowser.OwnsKeyboardWindow(pMsg->hwnd)) {
 		if (m_wndMediaBrowser.IsEditingRootLabel()) return FALSE;
 		if (m_wndMediaBrowser.HandleBrowserKey(pMsg)) return TRUE;
+		if (m_wndMediaBrowser.IsSearchInputWindow(pMsg->hwnd)) return FALSE;
 	}
 	if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_ESCAPE
 			&& m_wndMediaBrowser.IsDrawerVisible() && !m_wndMediaBrowser.IsEditingRootLabel()) {
@@ -1885,6 +1887,7 @@ void CMainFrame::DestroyMediaBrowser()
 
 void CMainFrame::OnViewMediaBrowserEnable()
 {
+	if (m_wndMediaBrowser.IsFileOperationActive()) return;
 	CAppSettings& s = AfxGetAppSettings();
 	s.bMediaBrowserEnabled = !s.bMediaBrowserEnabled;
 	if (s.bMediaBrowserEnabled) {
@@ -1898,6 +1901,7 @@ void CMainFrame::OnViewMediaBrowserEnable()
 void CMainFrame::OnUpdateViewMediaBrowserEnable(CCmdUI* pCmdUI)
 {
 	pCmdUI->SetCheck(AfxGetAppSettings().bMediaBrowserEnabled);
+	pCmdUI->Enable(!m_wndMediaBrowser.IsFileOperationActive());
 }
 
 void CMainFrame::OnViewMediaBrowserToggle()
@@ -17936,6 +17940,7 @@ void CMainFrame::SendStatusCompactPath(const CString& path)
 
 BOOL CMainFrame::OpenCurPlaylistItem(REFERENCE_TIME rtStart/* = INVALID_TIME*/, BOOL bAddRecent/* = TRUE*/)
 {
+	m_wndMediaBrowser.CancelPendingPlayback();
 	if (m_wndPlaylistBar.GetCount() == 0) {
 		return FALSE;
 	}
@@ -17998,6 +18003,7 @@ void CMainFrame::AddCurDevToPlaylist()
 
 void CMainFrame::OpenMedia(std::unique_ptr<OpenMediaData> pOMD)
 {
+	m_wndMediaBrowser.CancelPendingPlayback();
 	auto pFileData   = dynamic_cast<const OpenFileData*>(pOMD.get());
 	auto pDeviceData = dynamic_cast<const OpenDeviceData*>(pOMD.get());
 
@@ -18076,6 +18082,7 @@ bool CMainFrame::DisplayChange()
 
 void CMainFrame::CloseMedia(BOOL bNextIsOpened/* = FALSE*/)
 {
+	m_wndMediaBrowser.CancelPendingPlayback();
 	if (m_eMediaLoadState == MLS_CLOSING || m_eMediaLoadState == MLS_CLOSED) {
 		return;
 	}

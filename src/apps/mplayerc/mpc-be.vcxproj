@@ -124,6 +124,10 @@
     <ClCompile Include="MediaBrowserFileOps.cpp" />
     <ClCompile Include="MediaBrowserModel.cpp" />
     <ClCompile Include="MediaBrowserWnd.cpp" />
+    <ClCompile Include="MediaBrowserHost.cpp" />
+    <ClCompile Include="MediaBrowserTree.cpp" />
+    <ClCompile Include="MediaBrowserCommands.cpp" />
+    <ClCompile Include="MediaBrowserSearch.cpp" />
     <ClCompile Include="PlayerFlyBar.cpp" />
     <ClCompile Include="PlayerYouTube.cpp" />
     <ClCompile Include="PlayerYtDlp.cpp" />
@@ -266,6 +270,9 @@
     <ClInclude Include="MediaBrowserFileOps.h" />
     <ClInclude Include="MediaBrowserModel.h" />
     <ClInclude Include="MediaBrowserWnd.h" />
+    <ClInclude Include="MediaBrowserHost.h" />
+    <ClInclude Include="MediaBrowserMotion.h" />
+    <ClInclude Include="MediaBrowserPath.h" />
     <ClInclude Include="PlayerFlyBar.h" />
     <ClInclude Include="PlayerYouTube.h" />
     <ClInclude Include="PlayerYtDlp.h" />
