@@ -121,6 +121,7 @@
     <ClCompile Include="Misc.cpp" />
     <ClCompile Include="OSD.cpp" />
     <ClCompile Include="PlayerCaptureDialog.cpp" />
+    <ClCompile Include="MediaBrowserModel.cpp" />
     <ClCompile Include="MediaBrowserWnd.cpp" />
     <ClCompile Include="PlayerFlyBar.cpp" />
     <ClCompile Include="PlayerYouTube.cpp" />
@@ -261,6 +262,7 @@
     <ClInclude Include="OpenMediaData.h" />
     <ClInclude Include="OSD.h" />
     <ClInclude Include="PlayerCaptureDialog.h" />
+    <ClInclude Include="MediaBrowserModel.h" />
     <ClInclude Include="MediaBrowserWnd.h" />
     <ClInclude Include="PlayerFlyBar.h" />
     <ClInclude Include="PlayerYouTube.h" />
