@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserPath.h"
 #include "MediaBrowserFileOps.h"
 #include <shobjidl.h>
 #include <shellapi.h>
@@ -29,17 +30,11 @@
 #include <algorithm>
 
 namespace {
-	CStringW LongPath(const CStringW& path)
-	{
-		if (path.Left(4) == L"\\\\?\\") return path;
-		if (path.Left(2) == L"\\\\") return L"\\\\?\\UNC\\" + path.Mid(2);
-		if (path.GetLength() >= 3 && path[1] == L':' && path[2] == L'\\') return L"\\\\?\\" + path;
-		return path;
-	}
 
 	HRESULT CheckFile(const CStringW& path)
 	{
-		const DWORD attr = ::GetFileAttributesW(LongPath(path));
+		if (path.Left(4) == L"\\\\.\\") return E_ACCESSDENIED;
+		const DWORD attr = ::GetFileAttributesW(MediaBrowserPath::Extended(path));
 		if (attr == INVALID_FILE_ATTRIBUTES) return HRESULT_FROM_WIN32(::GetLastError());
 		if (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return E_ACCESSDENIED;
 		return S_OK;
@@ -114,20 +109,20 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RecycleVideo(HWND owner, const 
 	if (FAILED(hr)) return {hr, false};
 	// Network shares and removable media do not reliably provide a recycle
 	// bin. Do not silently convert this command to a permanent deletion.
-	WCHAR volume[MAX_PATH]{};
-	if (!::GetVolumePathNameW(path, volume, _countof(volume))
-			&& !::GetVolumePathNameW(LongPath(path), volume, _countof(volume)))
+	std::vector<WCHAR> volume(32768);
+	if (!::GetVolumePathNameW(path, volume.data(), static_cast<DWORD>(volume.size()))
+			&& !::GetVolumePathNameW(MediaBrowserPath::Extended(path), volume.data(), static_cast<DWORD>(volume.size())))
 		return {HRESULT_FROM_WIN32(::GetLastError()), false};
-	if (::GetDriveTypeW(volume) != DRIVE_FIXED) return {HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), false};
+	if (::GetDriveTypeW(volume.data()) != DRIVE_FIXED) return {HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), false};
 	SHQUERYRBINFO info{};
 	info.cbSize = sizeof(info);
-	hr = ::SHQueryRecycleBinW(volume, &info);
+	hr = ::SHQueryRecycleBinW(volume.data(), &info);
 	if (FAILED(hr)) return {hr, false};
 
 	CComPtr<IShellItem> item;
 	hr = ::SHCreateItemFromParsingName(path, nullptr, IID_PPV_ARGS(&item));
 	if (FAILED(hr) && path.GetLength() >= MAX_PATH)
-		hr = ::SHCreateItemFromParsingName(LongPath(path), nullptr, IID_PPV_ARGS(&item));
+		hr = ::SHCreateItemFromParsingName(MediaBrowserPath::Extended(path), nullptr, IID_PPV_ARGS(&item));
 	if (FAILED(hr)) return {hr, false};
 	CComPtr<IFileOperation> op;
 	hr = op.CoCreateInstance(CLSID_FileOperation);
@@ -213,7 +208,7 @@ namespace {
 		const CStringW stem = oldName.Left(oldName.ReverseFind(L'.'));
 		const CStringW newStem = newName.Left(newName.ReverseFind(L'.'));
 		WIN32_FIND_DATAW data{};
-		HANDLE find = ::FindFirstFileExW(LongPath(folder + L"*"), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+		HANDLE find = ::FindFirstFileExW(MediaBrowserPath::Extended(folder + L"*"), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
 		if (find == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(::GetLastError());
 		struct Guard { HANDLE handle; ~Guard() { ::FindClose(handle); } } guard{find};
 		std::vector<CStringW> candidates, otherStems;
@@ -266,19 +261,19 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RenameVideo(
 	pairs.emplace_back(path, target);
 	for (const auto& pair : pairs) {
 		if (pair.first.CompareNoCase(pair.second) == 0) continue;
-		const DWORD attr = ::GetFileAttributesW(LongPath(pair.second));
+		const DWORD attr = ::GetFileAttributesW(MediaBrowserPath::Extended(pair.second));
 		if (attr != INVALID_FILE_ATTRIBUTES) return {HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS), false};
 	}
 	size_t moved = 0;
 	for (; moved < pairs.size(); ++moved) {
 		const auto& pair = pairs[moved];
 		if (pair.first == pair.second) continue;
-		if (!::MoveFileExW(LongPath(pair.first), LongPath(pair.second), 0)) {
+		if (!::MoveFileExW(MediaBrowserPath::Extended(pair.first), MediaBrowserPath::Extended(pair.second), 0)) {
 			const HRESULT error = HRESULT_FROM_WIN32(::GetLastError());
 			bool rollbackIncomplete = false;
 			while (moved) {
 				const auto& done = pairs[--moved];
-				if (done.first != done.second && !::MoveFileExW(LongPath(done.second), LongPath(done.first), 0))
+				if (done.first != done.second && !::MoveFileExW(MediaBrowserPath::Extended(done.second), MediaBrowserPath::Extended(done.first), 0))
 					rollbackIncomplete = true;
 			}
 			return {error, false, rollbackIncomplete};

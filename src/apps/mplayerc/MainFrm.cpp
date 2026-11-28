@@ -1020,6 +1020,7 @@ void CMainFrame::OnDestroy()
 
 void CMainFrame::OnClose()
 {
+	if (m_wndMediaBrowser.DeferCloseWhileFileOperation()) return;
 	DLog(L"CMainFrame::OnClose() : start");
 
 	m_bClosingState = true;

@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "MediaBrowserPath.h"
 #include "MediaBrowserModel.h"
 
 #include <algorithm>
@@ -180,13 +181,6 @@ void CMediaBrowserModel::Worker(std::shared_ptr<State> state, unsigned lane)
 }
 
 namespace {
-	std::wstring LongPath(const std::wstring& path)
-	{
-		if (path.rfind(L"\\\\?\\", 0) == 0) return path;
-		if (path.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + path.substr(2);
-		if (path.size() >= 3 && path[1] == L':' && path[2] == L'\\') return L"\\\\?\\" + path;
-		return path;
-	}
 }
 
 CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
@@ -194,7 +188,7 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 	Result result;
 	result.node = request.node;
 	result.serial = request.serial;
-	std::wstring base = LongPath(request.path);
+	std::wstring base = MediaBrowserPath::Extended(request.path);
 	std::wstring pattern = base;
 	if (!pattern.empty() && pattern.back() != L'\\') pattern += L'\\';
 	pattern += L'*';
@@ -347,7 +341,7 @@ void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
 				const auto& path = directory.second;
 				if (path.size() < 3 || path[1] != L':' || path[2] != L'\\'
 						|| ::GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) continue;
-				HANDLE handle = ::FindFirstChangeNotificationW(LongPath(path).c_str(), FALSE,
+				HANDLE handle = ::FindFirstChangeNotificationW(MediaBrowserPath::Extended(path).c_str(), FALSE,
 					FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
 				if (handle != INVALID_HANDLE_VALUE) watched.emplace(directory.first, Watched{path, handle});
 			}

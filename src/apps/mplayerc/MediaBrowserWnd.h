@@ -25,6 +25,8 @@
 #include <deque>
 #include "MediaBrowserModel.h"
 #include "MediaBrowserFileOps.h"
+#include "MediaBrowserHost.h"
+#include "MediaBrowserMotion.h"
 
 class CMainFrame;
 
@@ -61,16 +63,13 @@ private:
 	static constexpr DWORD SHOW_DELAY_MS = 30;
 	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
-	// Critically damped motion; rates are in inverse seconds.
-	static constexpr double OPEN_RATE = 38.0;
-	static constexpr double CLOSE_RATE = 46.0;
 	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
 	static constexpr int    HEADER_DIP = 38;     // top bar height
 	static constexpr int    MIN_WIDTH_DIP = 220;
 	static constexpr int    MAX_WIDTH_DIP = 600;
 
-	CMainFrame* m_pMainFrame = nullptr;
+	std::unique_ptr<IMediaBrowserHost> m_host;
 
 	BrowserState m_state = MBS_HIDDEN;
 	ULONGLONG m_timerDeadline = 0;               // GetTickCount64 deadline of the armed one-shot timer
@@ -85,8 +84,7 @@ private:
 	bool m_manualClosing = false;
 	bool m_motionActive = false;
 	bool m_motionOpening = false;
-	double m_motionPhase = 0.0; // visible fraction
-	double m_motionVelocity = 0.0;
+	MediaBrowserMotion m_motion;
 	std::shared_ptr<int> m_windowSession;
 	std::chrono::steady_clock::time_point m_motionTime{};
 	int m_revealPx = -1;
@@ -156,9 +154,10 @@ private:
 	bool m_menuActive = false;
 	bool m_labelEditing = false;
 	bool m_fileOperationActive = false;
+	bool m_closeAfterFileOperation = false;
 	struct FileChange {
 		CStringW path, sibling;
-		REFERENCE_TIME position = INVALID_TIME;
+		MediaBrowserPlaybackSnapshot playback;
 		uint64_t playbackGeneration = 0;
 		bool current = false, deleting = false, playNext = false;
 	};
@@ -232,7 +231,7 @@ private:
 	void FinishFileChange();
 	void EndFileChange();
 	void InvalidateFolder(HTREEITEM item);
-	void ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position);
+	void ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position, const MediaBrowserPlaybackSnapshot* snapshot = nullptr);
 	void UpdateFileNodes(const CStringW& oldPath, const CStringW& newPath);
 	void MoveRoot(HTREEITEM item, int delta);
 	void PlayNode(HTREEITEM item, PlayMode mode);
@@ -280,8 +279,9 @@ public:
 	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
 	void OnPlaybackChanged(const CStringW& path);
-	void CancelPendingPlayback() { m_playIntent.reset(); ++m_playbackGeneration; }
+	void CancelPendingPlayback() { m_playIntent.reset(); ++m_playbackGeneration; if (m_host) m_host->OnNativePlaybackCommand(); }
 	bool IsFileOperationActive() const { return m_fileOperationActive; }
+	bool DeferCloseWhileFileOperation() { if (!m_fileOperationActive) return false; m_closeAfterFileOperation = true; return true; }
 	bool IsEditingRootLabel() const { return m_labelEditing; }
 	bool IsSearchInputWindow(HWND hwnd) const { return hwnd && hwnd == m_search.GetSafeHwnd(); }
 	bool OwnsKeyboardWindow(HWND hwnd) const { return ::IsWindow(m_hWnd) && (hwnd == m_hWnd || ::IsChild(m_hWnd, hwnd)); }
