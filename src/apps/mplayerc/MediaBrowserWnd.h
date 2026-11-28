@@ -131,6 +131,7 @@ private:
 	bool m_menuActive = false;
 	bool m_labelEditing = false;
 	bool m_highlightDirty = false;
+	std::set<HTREEITEM> m_highlighted;
 	bool m_locatePending = false;
 	CStringW m_currentPath;
 	std::set<uint64_t> m_locateRetried;
@@ -186,6 +187,7 @@ private:
 	void PlayNode(HTREEITEM item, PlayMode mode);
 	void ExecuteFolderPlay(HTREEITEM folder, PlayMode mode, const CStringW& selected);
 	void QueuePlayback(const std::vector<CStringW>& files, PlayMode mode, const CStringW& start);
+	void TryPlayResult(const CMediaBrowserModel::Result& result);
 	void UpdateHighlight();
 	void LocateCurrent();
 	void ContinueLocate();
@@ -219,6 +221,7 @@ public:
 	bool HandleExternalMouseWheel(UINT nFlags, short zDelta, CPoint point);
 	void OnViewRectChanged();
 	void OnPlaybackChanged(const CStringW& path);
+	bool IsEditingRootLabel() const { return m_labelEditing; }
 
 	// settings changed (width / theme / DPI / enable)
 	void OnSettingsChanged();
