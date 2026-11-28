@@ -745,6 +745,7 @@ public:
 	bool bMediaBrowserAnimate = true;
 	bool bMediaBrowserHover = true;
 	bool bMediaBrowserRenameSubtitles = true;
+	int iMediaBrowserSort = 0;
 
 	// OSD
 	union {

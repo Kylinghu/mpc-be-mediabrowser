@@ -388,6 +388,12 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserHover ? MF_CHECKED : 0), 21, L"鼠标触边自动展开");
 	options.AppendMenuW(MF_STRING | (m_bPinned ? MF_CHECKED : 0), 22, L"固定抽屉");
 	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserRenameSubtitles ? MF_CHECKED : 0), 23, L"同步重命名关联字幕");
+	CMenu sorting;
+	sorting.CreatePopupMenu();
+	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 0 ? MF_CHECKED : 0), 24, L"名称（自然排序）");
+	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 1 ? MF_CHECKED : 0), 25, L"修改时间（最新优先）");
+	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 2 ? MF_CHECKED : 0), 26, L"文件大小（最大优先）");
+	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(sorting.Detach()), L"排序方式");
 	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.Detach()), L"浏览器设置");
 	m_menuActive = true;
 	m_host->SetColorMenu(menu);
@@ -437,6 +443,7 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 			s.SaveMediaBrowserRoots();
 			break;
 		}
+		case 24: case 25: case 26: SetSortMode(static_cast<int>(cmd - 24)); break;
 		case 23: {
 			auto& s = AfxGetAppSettings();
 			s.bMediaBrowserRenameSubtitles = !s.bMediaBrowserRenameSubtitles;

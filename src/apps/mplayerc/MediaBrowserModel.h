@@ -32,9 +32,12 @@
 class CMediaBrowserModel
 {
 public:
+	enum class SortMode { Name, Modified, Size };
 	struct Entry {
 		std::wstring name;
 		bool folder = false;
+		uint64_t modified = 0;
+		uint64_t size = 0;
 	};
 	struct Request {
 		uint64_t node = 0;
@@ -42,6 +45,7 @@ public:
 		std::wstring path;
 		std::set<std::wstring> videoExtensions;
 		bool background = false;
+		SortMode sort = SortMode::Name;
 		std::shared_ptr<std::atomic_bool> cancelled;
 	};
 	struct Result {

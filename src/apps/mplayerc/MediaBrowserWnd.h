@@ -224,6 +224,7 @@ private:
 	void FinishDirectory(HTREEITEM item, bool success);
 	void OnDrawerOpened();
 	void RefreshTree(bool all = false, bool force = true);
+	void SetSortMode(int sort);
 	void AddRootFolder(const CStringW& path);
 	void BrowseForRoot();
 	void RemoveRoot(HTREEITEM item);

@@ -105,6 +105,7 @@ void CMediaBrowserWnd::QueueScan(HTREEITEM item, bool background)
 	if (background && node.lastScan && GetTickCount64() - node.lastScan < 2000) return;
 	CMediaBrowserModel::Request request;
 	request.background = background;
+	request.sort = static_cast<CMediaBrowserModel::SortMode>(AfxGetAppSettings().iMediaBrowserSort);
 	request.node = node.id;
 	request.serial = ++m_nextSerial;
 	request.path = node.path.GetString();
@@ -252,6 +253,7 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 			}
 			if (!child) child = InsertNode(entry.name.c_str(), MediaBrowserPath::Join(folder, entry.name.c_str()), kind, item, job.after);
 			if (child) {
+				m_tree.SetItemData(child, static_cast<DWORD_PTR>(job.index));
 				job.after = child;
 				if (!m_selectAfterRefresh.IsEmpty() && m_nodes.at(child).path.CompareNoCase(m_selectAfterRefresh) == 0) {
 					m_tree.SelectItem(child);
@@ -271,6 +273,14 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 		break;
 	}
 	const bool done = job.collected && job.index == job.result.entries.size() && job.existing.empty();
+	if (done) {
+		// Reorder retained handles as well as newly inserted nodes.
+		SetStatus(item, nullptr);
+		TVSORTCB sort{};
+		sort.hParent = item;
+		sort.lpfnCompare = CompareRootRank;
+		m_tree.SortChildrenCB(&sort);
+	}
 	if (first && m_nodes.count(first) && first != m_tree.GetFirstVisibleItem())
 		m_tree.Select(first, TVGN_FIRSTVISIBLE);
 	m_tree.SetRedraw(TRUE);
@@ -383,6 +393,26 @@ void CMediaBrowserWnd::RefreshTree(bool all, bool force)
 		}
 	}
 	for (const auto folder : folders) QueueScan(folder, !force);
+}
+
+void CMediaBrowserWnd::SetSortMode(int sort)
+{
+	auto& settings = AfxGetAppSettings();
+	if (settings.iMediaBrowserSort == sort) return;
+	settings.iMediaBrowserSort = sort;
+	settings.SaveMediaBrowserRoots();
+	m_playIntent.reset();
+	m_scanResults.clear();
+	m_apply.reset();
+	for (auto& pair : m_nodes) {
+		auto& node = pair.second;
+		if (node.kind == NodeKind::Video) continue;
+		m_model.Cancel(node.id);
+		node.serial = ++m_nextSerial;
+		node.state = LoadState::Unloaded;
+		node.lastScan = 0;
+	}
+	RefreshTree(true);
 }
 
 void CMediaBrowserWnd::OnDropFiles(HDROP drop)

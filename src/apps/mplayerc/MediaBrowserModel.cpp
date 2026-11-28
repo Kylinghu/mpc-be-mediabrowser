@@ -222,16 +222,18 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 		std::wstring name = fd.cFileName;
 		if (name == L"." || name == L"..") continue;
 		const bool folder = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		const uint64_t modified = (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+		const uint64_t size = (uint64_t(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
 		if (folder) {
 			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-				result.entries.push_back({std::move(name), true});
+				result.entries.push_back({std::move(name), true, modified, 0});
 		} else {
 			const auto dot = name.rfind(L'.');
 			if (dot == std::wstring::npos) continue;
 			auto ext = name.substr(dot + 1);
 			std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
 			if (request.videoExtensions.count(ext))
-				result.entries.push_back({std::move(name), false});
+				result.entries.push_back({std::move(name), false, modified, size});
 		}
 	} while (::FindNextFileW(find, &fd));
 	const DWORD error = ::GetLastError();
@@ -240,8 +242,10 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 		result.entries.clear(); // don't apply a partial enumeration as a deletion
 		return result;
 	}
-	std::sort(result.entries.begin(), result.entries.end(), [](const Entry& a, const Entry& b) {
+	std::sort(result.entries.begin(), result.entries.end(), [sort = request.sort](const Entry& a, const Entry& b) {
 		if (a.folder != b.folder) return a.folder;
+		if (sort == SortMode::Modified && a.modified != b.modified) return a.modified > b.modified;
+		if (sort == SortMode::Size && !a.folder && a.size != b.size) return a.size > b.size;
 		const int order = ::StrCmpLogicalW(a.name.c_str(), b.name.c_str());
 		return order ? order < 0 : a.name < b.name;
 	});
