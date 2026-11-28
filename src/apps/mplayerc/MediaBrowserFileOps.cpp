@@ -200,7 +200,7 @@ namespace {
 		return false;
 	}
 
-	HRESULT CollectSubtitles(const CStringW& path, const CStringW& newName, std::vector<RenamePair>& pairs)
+	HRESULT CollectSubtitles(const CStringW& path, const CStringW& newName, std::vector<RenamePair>& pairs, const std::set<std::wstring>& videoExtensions)
 	{
 		const int slash = path.ReverseFind(L'\\');
 		const CStringW folder = path.Left(slash + 1);
@@ -219,7 +219,9 @@ namespace {
 			if (dot <= 0) continue;
 			const CStringW base = filename.Left(dot);
 			if (!SubtitleExt(filename.Mid(dot))) {
-				if (filename.CompareNoCase(oldName) != 0) otherStems.push_back(base);
+				CStringW extension = filename.Mid(dot + 1);
+				extension.MakeLower();
+				if (filename.CompareNoCase(oldName) != 0 && videoExtensions.count(extension.GetString())) otherStems.push_back(base);
 				continue;
 			}
 			if (base.Left(stem.GetLength()).CompareNoCase(stem) == 0
@@ -241,9 +243,11 @@ namespace {
 }
 
 MediaBrowserFileOps::Result MediaBrowserFileOps::RenameVideo(
-	const CStringW& path, const CStringW& newName, CStringW& destination, bool renameSubtitles)
+	const CStringW& path, const CStringW& newName, CStringW& destination, bool renameSubtitles,
+	const std::set<std::wstring>& videoExtensions, RenamedPaths& renamedSubtitles)
 {
 	destination.Empty();
+	renamedSubtitles.clear();
 	if (!ValidRename(path, newName)) return {HRESULT_FROM_WIN32(ERROR_INVALID_NAME), false};
 	const int slash = path.ReverseFind(L'\\');
 	const CStringW target = path.Left(slash + 1) + newName;
@@ -253,7 +257,7 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RenameVideo(
 
 	std::vector<RenamePair> pairs;
 	if (renameSubtitles) {
-		const HRESULT collect = CollectSubtitles(path, newName, pairs);
+		const HRESULT collect = CollectSubtitles(path, newName, pairs, videoExtensions);
 		if (FAILED(collect)) return {collect, false};
 	}
 	// Move the actual video last. If a subtitle operation fails the video
@@ -279,6 +283,8 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RenameVideo(
 			return {error, false, rollbackIncomplete};
 		}
 	}
+	pairs.pop_back();
+	renamedSubtitles = std::move(pairs);
 	destination = target;
 	return {S_OK, false};
 }
@@ -312,7 +318,7 @@ void MediaBrowserFileOps::Worker::Stop()
 	state->result.reset();
 }
 
-bool MediaBrowserFileOps::Worker::Submit(HWND owner, CStringW path, CStringW name, bool renameSubtitles)
+bool MediaBrowserFileOps::Worker::Submit(HWND owner, CStringW path, CStringW name, bool renameSubtitles, std::set<std::wstring> videoExtensions)
 {
 	auto state = m_state;
 	if (!state) return false;
@@ -320,14 +326,14 @@ bool MediaBrowserFileOps::Worker::Submit(HWND owner, CStringW path, CStringW nam
 	if (state->stopped || state->active) return false;
 	state->active = true;
 	try {
-		std::thread([state, owner, path = std::move(path), name = std::move(name), renameSubtitles]() {
+		std::thread([state, owner, path = std::move(path), name = std::move(name), renameSubtitles, videoExtensions = std::move(videoExtensions)]() {
 			Completion completion;
 			const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 			try {
 				if (name.IsEmpty()) {
 					completion.result = SUCCEEDED(com) ? RecycleVideo(owner, path) : Result{com, false};
 				} else {
-					completion.result = RenameVideo(path, name, completion.destination, renameSubtitles);
+					completion.result = RenameVideo(path, name, completion.destination, renameSubtitles, videoExtensions, completion.renamedSubtitles);
 				}
 			} catch (...) {
 				completion.result = {E_FAIL, false};

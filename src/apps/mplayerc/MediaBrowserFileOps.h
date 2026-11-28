@@ -22,6 +22,10 @@
 
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
+#include <vector>
+#include <utility>
 
 // Explicit file operations only. Never called from hover, paint or directory scan.
 namespace MediaBrowserFileOps {
@@ -33,8 +37,9 @@ namespace MediaBrowserFileOps {
 	};
 	Result RecycleVideo(HWND owner, const CStringW& path);
 	bool ValidRename(const CStringW& path, const CStringW& newName);
-	Result RenameVideo(const CStringW& path, const CStringW& newName, CStringW& destination, bool renameSubtitles = false);
-	struct Completion { Result result; CStringW destination; };
+	using RenamedPaths = std::vector<std::pair<CStringW, CStringW>>;
+	Result RenameVideo(const CStringW& path, const CStringW& newName, CStringW& destination, bool renameSubtitles, const std::set<std::wstring>& videoExtensions, RenamedPaths& renamedSubtitles);
+	struct Completion { Result result; CStringW destination; RenamedPaths renamedSubtitles; };
 	class Worker {
 		struct State;
 		std::shared_ptr<State> m_state;
@@ -42,7 +47,7 @@ namespace MediaBrowserFileOps {
 		~Worker();
 		void Start(HWND target, UINT message);
 		void Stop();
-		bool Submit(HWND owner, CStringW path, CStringW name, bool renameSubtitles);
+		bool Submit(HWND owner, CStringW path, CStringW name, bool renameSubtitles, std::set<std::wstring> videoExtensions);
 		std::optional<Completion> TakeResult();
 	};
 }

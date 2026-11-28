@@ -96,6 +96,24 @@ void CMediaBrowserWnd::PopulateTree()
 	if (roots.empty()) m_hint = m_tree.InsertItem(L"＋ 添加媒体文件夹");
 }
 
+std::set<std::wstring> CMediaBrowserWnd::VideoExtensions()
+{
+	std::set<std::wstring> extensions;
+	// Snapshot the current video associations on the UI thread.
+	for (const auto& format : AfxGetAppSettings().m_Formats) {
+		if (format.GetFileType() != TVideo) continue;
+		const CStringW exts = format.GetExts();
+		int pos = 0;
+		while (pos >= 0) {
+			CStringW ext = exts.Tokenize(L" ", pos);
+			ext.TrimLeft(L'.').MakeLower();
+			if (!ext.IsEmpty()) extensions.emplace(ext.GetString());
+		}
+	}
+	extensions.emplace(L"iso"); // native OpenCurPlaylistItem supports ISO
+	return extensions;
+}
+
 void CMediaBrowserWnd::QueueScan(HTREEITEM item, bool background)
 {
 	auto it = m_nodes.find(item);
@@ -109,18 +127,7 @@ void CMediaBrowserWnd::QueueScan(HTREEITEM item, bool background)
 	request.node = node.id;
 	request.serial = ++m_nextSerial;
 	request.path = node.path.GetString();
-	// Snapshot the current video associations on the UI thread.
-	for (const auto& format : AfxGetAppSettings().m_Formats) {
-		if (format.GetFileType() != TVideo) continue;
-		const CStringW exts = format.GetExts();
-		int pos = 0;
-		while (pos >= 0) {
-			CStringW ext = exts.Tokenize(L" ", pos);
-			ext.TrimLeft(L'.').MakeLower();
-			if (!ext.IsEmpty()) request.videoExtensions.emplace(ext.GetString());
-		}
-	}
-	request.videoExtensions.emplace(L"iso"); // native OpenCurPlaylistItem supports ISO
+	request.videoExtensions = VideoExtensions();
 	node.serial = request.serial;
 	node.state = LoadState::Loading;
 	SetStatus(item, L"正在加载…");

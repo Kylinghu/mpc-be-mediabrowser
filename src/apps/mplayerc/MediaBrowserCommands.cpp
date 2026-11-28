@@ -141,7 +141,7 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	change->playNext = playNext;
 	change->playbackGeneration = m_playbackGeneration;
 	m_fileChange = std::move(change);
-	if (!m_fileWorker.Submit(frame->GetSafeHwnd(), path, newName, AfxGetAppSettings().bMediaBrowserRenameSubtitles)) {
+	if (!m_fileWorker.Submit(frame->GetSafeHwnd(), path, newName, AfxGetAppSettings().bMediaBrowserRenameSubtitles, VideoExtensions())) {
 		m_fileChange.reset();
 		if (current && !m_closeAfterFileOperation) ReopenBrowserFile(path, playback.position, &playback);
 		if (!session.expired()) EndFileChange();
@@ -212,7 +212,7 @@ void CMediaBrowserWnd::FinishFileChange()
 	}
 	const CStringW destination = completion->destination;
 	const CStringW successor = frame->ApplyFileChange(
-		change->path, destination, restore && change->playNext);
+		change->path, destination, restore && change->playNext, completion->renamedSubtitles);
 	UpdateFileNodes(change->path, destination);
 	if (restore) {
 		if (!change->deleting) ReopenBrowserFile(destination, change->playback.position, &change->playback);

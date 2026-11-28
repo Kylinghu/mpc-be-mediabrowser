@@ -55,7 +55,7 @@ public:
 	virtual void CloseMedia() = 0;
 	virtual void ReopenFile(const CStringW& path, REFERENCE_TIME position, const MediaBrowserPlaybackSnapshot* snapshot) = 0;
 	virtual void QueueFiles(const std::vector<CStringW>& files, bool replace, bool next, const CStringW& start) = 0;
-	virtual CStringW ApplyFileChange(const CStringW& path, const CStringW& destination, bool successor) = 0;
+	virtual CStringW ApplyFileChange(const CStringW& path, const CStringW& destination, bool successor, const std::vector<std::pair<CStringW, CStringW>>& renamedSubtitles) = 0;
 	virtual void OnNativePlaybackCommand() = 0;
 	virtual void OnPlaybackChanged(const CStringW& path) = 0;
 };

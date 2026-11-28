@@ -217,6 +217,7 @@ private:
 	HTREEITEM InsertNode(const CStringW& name, const CStringW& path, NodeKind kind,
 		HTREEITEM parent, HTREEITEM after = TVI_LAST);
 	void SetStatus(HTREEITEM item, LPCWSTR text);
+	static std::set<std::wstring> VideoExtensions();
 	void QueueScan(HTREEITEM item, bool background = false);
 	void ScheduleTreeUpdate();
 	void StopTreeUpdate();

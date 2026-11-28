@@ -2388,7 +2388,7 @@ bool CPlayerPlaylistBar::QueueMediaBrowserFiles(const std::vector<CStringW>& fil
 }
 
 CStringW CPlayerPlaylistBar::ApplyMediaBrowserFileChange(const CStringW& oldPath,
-	const CStringW& newPath, bool selectSuccessor)
+	const CStringW& newPath, bool selectSuccessor, const std::vector<std::pair<CStringW, CStringW>>& renamedSubtitles)
 {
 	CStringW successor;
 	bool changed = false;
@@ -2404,6 +2404,15 @@ CStringW CPlayerPlaylistBar::ApplyMediaBrowserFileChange(const CStringW& oldPath
 		while (pos) {
 			const POSITION at = pos;
 			auto& entry = playlist.GetNext(pos);
+			for (auto& sub : entry.m_subs) {
+				for (const auto& renamed : renamedSubtitles) {
+					if (sub.GetPath().CompareNoCase(renamed.first) == 0) {
+						sub = renamed.second;
+						changed = true;
+						break;
+					}
+				}
+			}
 			if (entry.m_type != CPlaylistItem::file || entry.m_fi.GetPath().CompareNoCase(oldPath) != 0) continue;
 			changed = true;
 			if (!newPath.IsEmpty()) {

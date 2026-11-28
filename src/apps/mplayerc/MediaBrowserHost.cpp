@@ -87,8 +87,8 @@ public:
 		if (m_frame->m_wndPlaylistBar.QueueMediaBrowserFiles(files, replace, next, start) && replace)
 			m_frame->OpenCurPlaylistItem();
 	}
-	CStringW ApplyFileChange(const CStringW& path, const CStringW& destination, bool successor) override {
-		return m_frame->m_wndPlaylistBar.ApplyMediaBrowserFileChange(path, destination, successor);
+	CStringW ApplyFileChange(const CStringW& path, const CStringW& destination, bool successor, const std::vector<std::pair<CStringW, CStringW>>& renamedSubtitles) override {
+		return m_frame->m_wndPlaylistBar.ApplyMediaBrowserFileChange(path, destination, successor, renamedSubtitles);
 	}
 	void OnNativePlaybackCommand() override {
 		if (!m_openingRestore) m_restore.reset();
