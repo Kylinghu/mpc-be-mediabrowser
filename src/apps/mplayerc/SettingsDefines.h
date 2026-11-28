@@ -370,6 +370,10 @@
 #define IDS_RS_MEDIABROWSER_ROOT			L"MediaBrowserRoot"
 #define IDS_RS_MEDIABROWSER_ROOTCOUNT		L"MediaBrowserRootCount"
 #define IDS_RS_MEDIABROWSER_SIBLINGS		L"MediaBrowserPlaySiblings"
+#define IDS_RS_MEDIABROWSER_PINNED			L"MediaBrowserPinned"
+#define IDS_RS_MEDIABROWSER_FOLLOW			L"MediaBrowserFollowPlayback"
+#define IDS_RS_MEDIABROWSER_ANIMATE			L"MediaBrowserAnimate"
+#define IDS_RS_MEDIABROWSER_HOVER			L"MediaBrowserHover"
 
 #define IDS_RS_DLGPROPX						L"DlgPropX"
 #define IDS_RS_DLGPROPY						L"DlgPropY"
