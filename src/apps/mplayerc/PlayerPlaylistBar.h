@@ -364,6 +364,7 @@ public:
 	void Append(const CString& fn);
 	void Append(std::list<CString>& fns, const bool bMulti, CSubtitleItemList* subs = nullptr, bool bCheck = true);
 	void Append(const CFileItemList& fis);
+	bool QueueMediaBrowserFiles(const std::vector<CStringW>& files, bool replace, bool next, const CStringW& start);
 
 	void Open(const CStringW& vdn, const CStringW& adn, const int vinput, const int vchannel, const int ainput);
 	void Append(const CStringW& vdn, const CStringW& adn, const int vinput, const int vchannel, const int ainput);
