@@ -117,6 +117,7 @@ private:
 	};
 
 	static constexpr UINT WM_SCAN_READY = WM_APP + 0x511;
+	static constexpr UINT WM_RENAME_READY = WM_APP + 0x512;
 	CMediaBrowserModel m_model;
 	std::map<HTREEITEM, Node> m_nodes;
 	std::map<uint64_t, HTREEITEM> m_nodeItems;
@@ -130,6 +131,10 @@ private:
 	bool m_firstOpen = true;
 	bool m_menuActive = false;
 	bool m_labelEditing = false;
+	bool m_fileOperationActive = false;
+	uint64_t m_renameNode = 0;
+	CStringW m_renameName;
+	CStringW m_selectAfterRefresh;
 	bool m_highlightDirty = false;
 	std::set<HTREEITEM> m_highlighted;
 	bool m_locatePending = false;
@@ -183,6 +188,11 @@ private:
 	void AddRootFolder(const CStringW& path);
 	void BrowseForRoot();
 	void RemoveRoot(HTREEITEM item);
+	void DeleteVideo(HTREEITEM item, bool playNext);
+	void ExecuteFileChange(uint64_t id, const CStringW& newName, bool playNext);
+	void InvalidateFolder(HTREEITEM item);
+	void ReopenBrowserFile(const CStringW& path, REFERENCE_TIME position);
+	void UpdateFileNodes(const CStringW& oldPath, const CStringW& newPath);
 	void MoveRoot(HTREEITEM item, int delta);
 	void PlayNode(HTREEITEM item, PlayMode mode);
 	void ExecuteFolderPlay(HTREEITEM folder, PlayMode mode, const CStringW& selected);
@@ -249,6 +259,7 @@ protected:
 	afx_msg void OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeDblclk(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg LRESULT OnScanReady(WPARAM, LPARAM);
+	afx_msg LRESULT OnRenameReady(WPARAM, LPARAM);
 	afx_msg void OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
