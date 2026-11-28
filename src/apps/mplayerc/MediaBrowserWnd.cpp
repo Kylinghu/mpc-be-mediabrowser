@@ -237,6 +237,10 @@ void CMediaBrowserWnd::SetStatus(HTREEITEM item, LPCWSTR text)
 	auto it = m_nodes.find(item);
 	if (it == m_nodes.end()) return;
 	const HTREEITEM old = it->second.status;
+	if (old && text) {
+		m_tree.SetItemText(old, text);
+		return;
+	}
 	it->second.status = nullptr;
 	if (old) m_tree.DeleteItem(old);
 	if (text) it->second.status = m_tree.InsertItem(text, item, TVI_LAST);
@@ -437,7 +441,7 @@ void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
 	const auto it = m_nodes.find(notification->itemOld.hItem);
 	if (it != m_nodes.end()) {
 		const auto id = it->second.id;
-		m_model.Cancel(id);
+		if (it->second.state == LoadState::Loading) m_model.Cancel(id);
 		m_nodeItems.erase(id);
 		m_highlighted.erase(notification->itemOld.hItem);
 		m_nodes.erase(it);
@@ -822,7 +826,7 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 		menu.AppendMenuW(MF_STRING, 10, L"播放此文件");
 		menu.AppendMenuW(MF_STRING, 11, L"从此处连续播放");
 		menu.AppendMenuW(MF_STRING, 12, L"播放整个文件夹");
-		menu.AppendMenuW(MF_STRING, 13, L"下一首播放");
+		menu.AppendMenuW(MF_STRING, 13, L"接下来播放");
 		menu.AppendMenuW(MF_STRING, 14, L"添加到播放列表");
 		menu.AppendMenuW(MF_SEPARATOR);
 	} else if (node) {
@@ -877,6 +881,7 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 			break;
 	}
 	if (m_highlightDirty && !m_labelEditing && !m_motionActive && IsDrawerVisible()) UpdateHighlight();
+	if (m_locatePending && !m_labelEditing) ContinueLocate();
 	ScheduleTreeUpdate();
 	RecheckAutoHide();
 }
