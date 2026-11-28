@@ -15,6 +15,8 @@ import sys
 import time
 import tempfile
 import shutil
+import struct
+from pathlib import Path
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()  # match the player's physical coordinates on scaled displays
@@ -22,6 +24,8 @@ user32.SetProcessDPIAware()  # match the player's physical coordinates on scaled
 # truncate them to 32-bit signed ints on return or pass-through.
 user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SendMessageW.restype = ctypes.c_longlong
+user32.GetDlgItem.argtypes = [wt.HWND, ctypes.c_int]
+user32.GetDlgItem.restype = wt.HWND
 
 
 class SCROLLINFO(ctypes.Structure):
@@ -56,6 +60,15 @@ TVM_GETITEMW = 0x113E
 TVE_EXPAND = 2
 TVGN_ROOT, TVGN_NEXT, TVGN_CHILD, TVGN_CARET = 0, 1, 4, 9
 VK_F5 = 0x74
+VK_DELETE = 0x2E
+VK_RETURN = 0x0D
+WM_SETTEXT = 0x000C
+TVM_EDITLABELW = 0x1141
+TVM_ENDEDITLABELNOW = 0x1116
+TVIS_BOLD = 0x0010
+ID_FILE_CLOSEMEDIA = 803
+IDC_PLAYLIST = 10602
+LVM_GETITEMCOUNT = 0x1004
 ID_TOGGLE = 1205      # ID_VIEW_MEDIABROWSER_TOGGLE
 ID_ENABLE = 1204      # ID_VIEW_MEDIABROWSER_ENABLE
 
@@ -252,6 +265,9 @@ def main():
             original_ini = f.read()
     # Never create test files in a user-selected media library.
     fixture_dir = tempfile.mkdtemp(prefix="mpcbe-browser-smoke-")
+    # Native playlist/history files are portable when the test INI exists.
+    # Preserve original playlist files before any playback regression test.
+    original_playlists = {p.name: p.read_bytes() for p in Path(exe_dir).glob('*.mpcpl')}
     fixture = os.path.join(fixture_dir, "primary")
     secondary = os.path.join(fixture_dir, "secondary")
     missing = os.path.join(fixture_dir, "offline")
@@ -282,6 +298,11 @@ def main():
                     f.write(original_ini)
             elif os.path.isfile(ini):
                 os.remove(ini)
+            for p in Path(exe_dir).glob('*.mpcpl'):
+                if p.name not in original_playlists:
+                    p.unlink()
+            for name, data in original_playlists.items():
+                (Path(exe_dir) / name).write_bytes(data)
             shutil.rmtree(fixture_dir, ignore_errors=True)
 
     failed = [r for r in results if not r[1]]
@@ -392,6 +413,146 @@ def check_async_tree(tree, fixture):
     user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
     check("F5 removes deleted file", wait_for(lambda: len(tree_children(tree, first)) == 43 and set(tree_children(tree, first)) == old_children))
     check("refresh retains expanded child directory", len(tree_children(tree, folder)) == 12)
+
+
+def child_named(tree, parent, name):
+    for item in tree_children(tree, parent):
+        if tree_text(tree, item) == name:
+            return item
+    return None
+
+
+def rename_item(tree, item, name):
+    user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, item)
+    edit = user32.SendMessageW(tree, TVM_EDITLABELW, 0, item)
+    if not edit:
+        return False
+    text = ctypes.create_unicode_buffer(name)
+    user32.SendMessageW(edit, WM_SETTEXT, 0, ctypes.addressof(text))
+    user32.SendMessageW(tree, TVM_ENDEDITLABELNOW, 0, 0)
+    return True
+
+
+def cancel_delete_dialog(pid):
+    found = []
+    def cb(hwnd, _):
+        owner_pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+        if owner_pid.value != pid:
+            return True
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, buf, 64)
+        if buf.value != "#32770":
+            return True
+        title = ctypes.create_unicode_buffer(128)
+        user32.GetWindowTextW(hwnd, title, 128)
+        if title.value == "媒体浏览器" and user32.GetDlgItem(hwnd, 7):
+            found.append(hwnd)
+        return True
+    enum_windows(cb)
+    if found:
+        user32.PostMessageW(found[0], WM_COMMAND, 7, 0)  # IDNO
+        return True
+    return False
+
+
+def check_file_operations(proc, tree, fixture):
+    root = tree_children(tree)[0]
+    old_name = "根目录影片 01 [1080p].mkv"
+    new_name = "renamed episode 01.mkv"
+    old = child_named(tree, root, old_name)
+    check("rename target found", bool(old))
+    if not old:
+        return
+    check("native file rename editor opens", rename_item(tree, old, new_name))
+    check("rename changes actual disk filename",
+          wait_for(lambda: os.path.isfile(os.path.join(fixture, new_name))
+                   and not os.path.exists(os.path.join(fixture, old_name))))
+    check("rename refresh removes old tree node",
+          wait_for(lambda: child_named(tree, root, new_name) and not child_named(tree, root, old_name)))
+    renamed = child_named(tree, root, new_name)
+    if not renamed:
+        return
+    user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, renamed)
+    user32.PostMessageW(tree, WM_KEYDOWN, VK_DELETE, 0)
+    check("Delete offers explicit recycle confirmation", wait_for(lambda: cancel_delete_dialog(proc.pid)))
+    time.sleep(0.2)
+    check("cancelled recycle preserves actual file and node",
+          os.path.isfile(os.path.join(fixture, new_name)) and bool(child_named(tree, root, new_name)))
+
+
+def write_test_avi(path):
+    """A valid 30-second uncompressed RGB AVI, no external encoder required."""
+    w, h, fps, frames = 64, 48, 2, 60
+    pixels = bytes((80, 110, 140)) * (w * h)
+    def chunk(tag, data):
+        return tag + struct.pack("<I", len(data)) + data + (b"\0" if len(data) % 2 else b"")
+    def listing(tag, payload):
+        return chunk(b"LIST", tag + payload)
+    avih = struct.pack("<14I", 1000000 // fps, len(pixels) * fps, 0, 0x10,
+                       frames, 0, 1, len(pixels), w, h, 0, 0, 0, 0)
+    strh = struct.pack("<4s4sIHH8I4h", b"vids", b"DIB ", 0, 0, 0,
+                       0, 1, fps, 0, frames, len(pixels), 0xffffffff, 0, 0, 0, w, h)
+    strf = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(pixels), 0, 0, 0, 0)
+    hdrl = listing(b"hdrl", chunk(b"avih", avih) + listing(b"strl", chunk(b"strh", strh) + chunk(b"strf", strf)))
+    frame = chunk(b"00db", pixels)
+    movi = listing(b"movi", frame * frames)
+    idx = b"".join(struct.pack("<4sIII", b"00db", 0x10, 4 + i * len(frame), len(pixels)) for i in range(frames))
+    data = b"AVI " + hdrl + movi + chunk(b"idx1", idx)
+    Path(path).write_bytes(b"RIFF" + struct.pack("<I", len(data)) + data)
+
+
+def check_real_playback(main_hwnd, drawer, tree, fixture):
+    root = tree_children(tree)[0]
+    name = "Smoke actual video.avi"
+    write_test_avi(os.path.join(fixture, name))
+    user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, root)
+    user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
+    check("real video appears after refresh", wait_for(lambda: child_named(tree, root, name)))
+    item = child_named(tree, root, name)
+    if not item:
+        return
+    user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, item)
+    user32.PostMessageW(tree, WM_KEYDOWN, VK_RETURN, 0)
+    check("native playback loads generated AVI and highlights it",
+          wait_for(lambda: bool(user32.SendMessageW(tree, TVM_GETITEMSTATE, item, TVIS_BOLD) & TVIS_BOLD), 8.0))
+    lists = []
+    def cb(hwnd, _):
+        buf = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, buf, 64)
+        if buf.value == "SysListView32" and user32.GetDlgCtrlID(hwnd) == IDC_PLAYLIST:
+            lists.append(hwnd)
+        return True
+    enum_children(main_hwnd, cb)
+    check("single-file play uses native queue",
+          len(lists) == 1 and user32.SendMessageW(lists[0], LVM_GETITEMCOUNT, 0, 0) == 1)
+    post_command(main_hwnd, ID_FILE_CLOSEMEDIA)
+    check("closing actual media clears playing highlight",
+          wait_for(lambda: not (user32.SendMessageW(tree, TVM_GETITEMSTATE, item, TVIS_BOLD) & TVIS_BOLD), 5.0))
+
+
+def check_repeat_transitions(main_hwnd, drawer):
+    # Shortcut transitions avoid mouse-motion variability. Keep the cursor
+    # outside the drawer and report the worst complete-cycle time.
+    worst = 0.0
+    count = 0
+    if user32.IsWindowVisible(drawer):
+        post_command(main_hwnd, ID_TOGGLE)
+        if not wait_hidden(drawer):
+            check("repeat transition initial hide", False)
+            return
+    for _ in range(20):
+        start = time.monotonic()
+        post_command(main_hwnd, ID_TOGGLE)
+        if not wait_visible(drawer, 0.8):
+            break
+        post_command(main_hwnd, ID_TOGGLE)
+        if not wait_hidden(drawer, 0.8):
+            break
+        worst = max(worst, (time.monotonic() - start) * 1000)
+        count += 1
+    check("20 consecutive transitions", count == 20,
+          "%d/20, worst complete cycle %.0fms (includes stability wait)" % (count, worst))
 
 
 def run_checks(proc, fixture):
@@ -579,6 +740,9 @@ def run_checks(proc, fixture):
     check("drawer stays visible after wheel", user32.IsWindowVisible(dw))
     if tree:
         check_async_tree(tree, fixture)
+        check_file_operations(proc, tree, fixture)
+        if "--playback" in sys.argv:
+            check_real_playback(main_hwnd, dw, tree, fixture)
 
     # 7. shortcut-open stays open; toggle closes
     move_cursor(center_x, band_y)
@@ -632,6 +796,11 @@ def run_checks(proc, fixture):
         check("drawer works after re-enable", wait_visible(dw2, 0.8))
         recreated_tree = find_tree(dw2)
         check("multi-root settings survive drawer recreation", bool(recreated_tree) and len(tree_children(recreated_tree)) == 3)
+
+    if dw2:
+        move_cursor(center_x, band_y)
+        time.sleep(0.4)
+        check_repeat_transitions(main_hwnd, dw2)
 
     user32.PostMessageW(main_hwnd, WM_CLOSE, 0, 0)
     time.sleep(2)
