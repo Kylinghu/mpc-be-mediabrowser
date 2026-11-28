@@ -531,6 +531,37 @@ def check_real_playback(main_hwnd, drawer, tree, fixture):
           wait_for(lambda: not (user32.SendMessageW(tree, TVM_GETITEMSTATE, item, TVIS_BOLD) & TVIS_BOLD), 5.0))
 
 
+def check_large_folder(tree, drawer, fixture):
+    root = tree_children(tree)[0]
+    directory = Path(fixture) / "Large directory stress"
+    directory.mkdir(exist_ok=True)
+    for i in range(10000):
+        (directory / ("Episode%d.mkv" % i)).touch()
+    user32.SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, root)
+    user32.PostMessageW(tree, WM_KEYDOWN, VK_F5, 0)
+    check("stress directory discovered", wait_for(lambda: child_named(tree, root, directory.name), 5))
+    folder = child_named(tree, root, directory.name)
+    if not folder:
+        return
+    start = time.monotonic()
+    user32.PostMessageW(tree, TVM_EXPAND, TVE_EXPAND, folder)
+    # Observe completion by count without sending 10,000 per-row label reads.
+    deadline = start + 30
+    complete = False
+    while time.monotonic() < deadline:
+        total = user32.SendMessageW(tree, 0x1105, 0, 0)  # TVM_GETCOUNT
+        if total >= 10000:
+            rows = tree_children(tree, folder)
+            if len(rows) == 10000 and tree_text(tree, rows[-1]) == "Episode9999.mkv":
+                complete = True
+                break
+        time.sleep(0.1)
+    check("10,000-entry scan and batched insertion", complete,
+          "%.0fms, drawer visible=%s" % ((time.monotonic() - start) * 1000, bool(user32.IsWindowVisible(drawer))))
+    if complete:
+        check("large directory natural sort", tree_text(tree, rows[2]) == "Episode2.mkv")
+
+
 def check_repeat_transitions(main_hwnd, drawer):
     # Shortcut transitions avoid mouse-motion variability. Keep the cursor
     # outside the drawer and report the worst complete-cycle time.
@@ -743,6 +774,8 @@ def run_checks(proc, fixture):
         check_file_operations(proc, tree, fixture)
         if "--playback" in sys.argv:
             check_real_playback(main_hwnd, dw, tree, fixture)
+        if "--stress" in sys.argv:
+            check_large_folder(tree, dw, fixture)
 
     # 7. shortcut-open stays open; toggle closes
     move_cursor(center_x, band_y)
