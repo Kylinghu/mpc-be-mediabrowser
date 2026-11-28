@@ -79,6 +79,7 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_NOTIFY(TVN_ITEMEXPANDING, 1, OnTreeItemExpanding)
 	ON_NOTIFY(NM_DBLCLK, 1, OnTreeDblclk)
 	ON_NOTIFY(TVN_DELETEITEM, 1, OnTreeDelete)
+	ON_NOTIFY(TVN_GETINFOTIP, 1, OnTreeInfoTip)
 	ON_NOTIFY(TVN_BEGINLABELEDIT, 1, OnTreeBeginLabelEdit)
 	ON_NOTIFY(TVN_ENDLABELEDIT, 1, OnTreeEndLabelEdit)
 	ON_MESSAGE(WM_SCAN_READY, OnScanReady)
@@ -124,7 +125,7 @@ int CMediaBrowserWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
 	if (!m_tree.Create(
 		WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
-		| TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_EDITLABELS,
+		| TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS | TVS_SHOWSELALWAYS | TVS_EDITLABELS | TVS_INFOTIP,
 		CRect(0, 0, 0, 0), this, 1)) {
 		return -1;
 	}
@@ -420,6 +421,7 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 				job.after = child;
 				if (!m_selectAfterRefresh.IsEmpty() && m_nodes.at(child).path.CompareNoCase(m_selectAfterRefresh) == 0) {
 					m_tree.SelectItem(child);
+					m_tree.EnsureVisible(child);
 					m_selectAfterRefresh.Empty();
 				}
 			}
@@ -445,6 +447,15 @@ void CMediaBrowserWnd::ApplyTreeBatch()
 		FinishDirectory(item, true);
 	}
 	if (!m_apply && m_scanResults.empty()) StopTreeUpdate();
+}
+
+void CMediaBrowserWnd::OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	auto* tip = reinterpret_cast<NMTVGETINFOTIP*>(pNMHDR);
+	const auto it = m_nodes.find(tip->hItem);
+	if (it != m_nodes.end() && tip->pszText && tip->cchTextMax > 0)
+		wcsncpy_s(tip->pszText, tip->cchTextMax, it->second.path.GetString(), _TRUNCATE);
+	*pResult = 0;
 }
 
 void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
@@ -643,7 +654,7 @@ LRESULT CMediaBrowserWnd::OnRenameReady(WPARAM, LPARAM)
 	const CStringW name = m_renameName;
 	m_renameNode = 0;
 	m_renameName.Empty();
-	if (id && !name.IsEmpty()) ExecuteFileChange(id, name, false);
+	if (id && !name.IsEmpty() && IsDrawerVisible()) ExecuteFileChange(id, name, false);
 	return 0;
 }
 
@@ -721,6 +732,7 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	const auto resume = [&]() {
 		m_fileOperationActive = false;
 		if (IsDrawerVisible()) {
+			if (!m_openSession && !m_motionActive) OnDrawerOpened();
 			if (m_highlightDirty) UpdateHighlight();
 			if (m_locatePending) ContinueLocate();
 			ScheduleTreeUpdate();
@@ -734,6 +746,10 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 			resume();
 			return;
 		}
+	}
+	if (!::IsWindow(m_hWnd) || !ItemById(id) || frame->GetLoadState() == MLS_LOADING || frame->GetLoadState() == MLS_CLOSING) {
+		resume();
+		return;
 	}
 	// Capture the intended sibling before changing the tree, without probing
 	// media or recursively enumerating directories on the UI thread.
@@ -1513,7 +1529,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 
 		CPoint pt;
 		m_anchorRect = m_pMainFrame->GetVideoViewRect();
-		if (!GetCursorPos(&pt) || !m_pMainFrame->CanShowMediaBrowser() || ::GetCapture() || !IsInTriggerBand(pt)) {
+		if (!AfxGetAppSettings().bMediaBrowserHover || !GetCursorPos(&pt) || !m_pMainFrame->CanShowMediaBrowser() || ::GetCapture() || !IsInTriggerBand(pt)) {
 			m_state = MBS_HIDDEN;
 			return;
 		}
@@ -1917,8 +1933,21 @@ void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 	CWnd::OnLButtonDown(nFlags, point);
 }
 
+void CMediaBrowserWnd::UpdateButtonHover(CPoint point)
+{
+	const int button = r_Add.PtInRect(point) ? 1 : r_Refresh.PtInRect(point) ? 2 : r_Pin.PtInRect(point) ? 3 : r_Close.PtInRect(point) ? 4 : 0;
+	if (button != m_hoverButton) {
+		m_hoverButton = button;
+		CRect header;
+		GetClientRect(&header);
+		header.bottom = m_pMainFrame->ScaleY(HEADER_DIP);
+		InvalidateRect(header, FALSE);
+	}
+}
+
 void CMediaBrowserWnd::OnMouseMove(UINT nFlags, CPoint point)
 {
+	UpdateButtonHover(m_bDraggingWidth ? CPoint(-1, -1) : point);
 	TrackPointer(m_hWnd);
 	if (IsCursorOverDrawer()) {
 		OnPointerEntered(L"drawer-move");
@@ -1942,6 +1971,7 @@ void CMediaBrowserWnd::OnMouseMove(UINT nFlags, CPoint point)
 
 void CMediaBrowserWnd::OnMouseLeave()
 {
+	UpdateButtonHover(CPoint(-1, -1));
 	RecheckAutoHide();
 }
 
@@ -2000,6 +2030,7 @@ void CMediaBrowserWnd::ResetInteraction()
 	m_state = MBS_HIDDEN;
 	m_timerDeadline = 0;
 	m_bPinned = false;
+	m_hoverButton = 0;
 	m_bInteractionLocked = false;
 	m_bSuppressAutoShowUntilLeave = false;
 	m_bOpenedByShortcut = false;
@@ -2055,6 +2086,10 @@ void CMediaBrowserWnd::OnPaint()
 		dc.DrawEdge(rcHeader, EDGE_ETCHED, BF_BOTTOM);
 	}
 
+	if (m_hoverButton) {
+		const CRect& button = m_hoverButton == 1 ? r_Add : m_hoverButton == 2 ? r_Refresh : m_hoverButton == 3 ? r_Pin : r_Close;
+		dc.FillSolidRect(button, s.bUseDarkTheme ? ThemeRGB(65, 73, 81) : ::GetSysColor(COLOR_3DLIGHT));
+	}
 	CRect rcTitle = rcHeader;
 	rcTitle.left += m_pMainFrame->ScaleX(10);
 	rcTitle.right = std::max(rcTitle.left, r_Add.left - m_pMainFrame->ScaleX(4));
