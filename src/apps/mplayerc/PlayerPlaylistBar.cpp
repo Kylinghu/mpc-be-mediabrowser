@@ -2359,6 +2359,67 @@ bool CPlayerPlaylistBar::QueueMediaBrowserFiles(const std::vector<CStringW>& fil
 	return true;
 }
 
+CStringW CPlayerPlaylistBar::ApplyMediaBrowserFileChange(const CStringW& oldPath,
+	const CStringW& newPath, bool selectSuccessor)
+{
+	CStringW successor;
+	bool changed = false;
+	// Called only after the filesystem operation succeeds. Preserve entries'
+	// identities and the current position on rename; remove only exact primary
+	// file references on deletion, never delete sidecars or unrelated files.
+	for (size_t i = 0; i < m_pls.size() && i < m_tabs.size(); ++i) {
+		if (!m_pls[i] || m_tabs[i].type != PL_BASIC) continue;
+		auto& playlist = *m_pls[i];
+		POSITION current = playlist.GetPos();
+		bool currentRemoved = false;
+		POSITION pos = playlist.GetHeadPosition();
+		while (pos) {
+			const POSITION at = pos;
+			auto& entry = playlist.GetNext(pos);
+			if (entry.m_type != CPlaylistItem::file || entry.m_fi.GetPath().CompareNoCase(oldPath) != 0) continue;
+			changed = true;
+			if (!newPath.IsEmpty()) {
+				entry.m_fi = newPath; // retain title, metadata and subtitles
+			} else {
+				if (at == current) {
+					currentRemoved = true;
+					if (selectSuccessor && i == m_nCurPlayListIndex) {
+						POSITION scan = pos;
+						while (scan) {
+							const auto& candidate = playlist.GetNext(scan);
+							if (!candidate.m_bDirectory && candidate.m_type == CPlaylistItem::file
+									&& candidate.m_fi.Valid() && !candidate.MustBeSkipped()
+									&& candidate.m_fi.GetPath().CompareNoCase(oldPath) != 0) {
+								successor = candidate.m_fi.GetPath();
+								break;
+							}
+						}
+					}
+				}
+				playlist.RemoveAt(at);
+			}
+		}
+		playlist.m_nFilesCount = -1;
+		if (currentRemoved && i == m_nCurPlayListIndex && !successor.IsEmpty()) {
+			POSITION scan = playlist.GetHeadPosition();
+			while (scan) {
+				const POSITION candidate = scan;
+				if (playlist.GetNext(scan).m_fi.GetPath().CompareNoCase(successor) == 0) {
+					playlist.SetPos(candidate);
+					break;
+				}
+			}
+		}
+	}
+	if (changed) {
+		Refresh();
+		if (GetCurPlayList().GetPos()) EnsureVisible(GetCurPlayList().GetPos());
+		UpdateList();
+		TSaveAllPlaylists();
+	}
+	return successor;
+}
+
 void CPlayerPlaylistBar::Append(const CFileItemList& fis)
 {
 	if (GetCurTab().type == PL_EXPLORER) {
