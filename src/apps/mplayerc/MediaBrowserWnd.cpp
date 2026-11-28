@@ -471,6 +471,7 @@ void CMediaBrowserWnd::OnTreeItemExpanding(NMHDR* pNMHDR, LRESULT* pResult)
 
 void CMediaBrowserWnd::OnDrawerOpened()
 {
+	if (m_fileOperationActive) return;
 	if (!m_openSession) {
 		m_openSession = true;
 		if (m_firstOpen) {
@@ -691,7 +692,12 @@ void CMediaBrowserWnd::ReopenBrowserFile(const CStringW& path, REFERENCE_TIME po
 	if (path.IsEmpty() || m_pMainFrame->GetLoadState() != MLS_CLOSED) return;
 	auto& playlist = m_pMainFrame->m_wndPlaylistBar;
 	if (playlist.GetCurFileName().CompareNoCase(path) != 0 && !playlist.SelectFileInPlaylist(path)) {
-		if (!playlist.QueueMediaBrowserFiles({path}, true, false, path)) return;
+		// Restoring an external file must not replace an unrelated active tab.
+		auto data = std::make_unique<OpenFileData>();
+		data->fi = path;
+		data->rtStart = position;
+		m_pMainFrame->OpenMedia(std::move(data));
+		return;
 	}
 	m_pMainFrame->OpenCurPlaylistItem(position);
 }
@@ -716,6 +722,7 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 		m_fileOperationActive = false;
 		if (IsDrawerVisible()) {
 			if (m_highlightDirty) UpdateHighlight();
+			if (m_locatePending) ContinueLocate();
 			ScheduleTreeUpdate();
 			RecheckAutoHide();
 		}
@@ -740,9 +747,12 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 			}
 		}
 	}
-	const bool current = frame->GetLoadState() == MLS_LOADED
-		&& (NormalizeBrowserPath(frame->GetCurFileName()).CompareNoCase(path) == 0
-			|| NormalizeBrowserPath(frame->m_wndPlaylistBar.GetCurFileName()).CompareNoCase(path) == 0);
+	CStringW playing;
+	if (frame->GetLoadState() == MLS_LOADED) {
+		playing = NormalizeBrowserPath(frame->GetCurFileName());
+		if (playing.IsEmpty()) playing = NormalizeBrowserPath(frame->m_wndPlaylistBar.GetCurFileName());
+	}
+	const bool current = !playing.IsEmpty() && playing.CompareNoCase(path) == 0;
 	const REFERENCE_TIME position = current ? frame->GetPos() : INVALID_TIME;
 	if (current) frame->CloseMedia();
 	if (current && frame->GetLoadState() != MLS_CLOSED) {
@@ -968,6 +978,7 @@ void CMediaBrowserWnd::ContinueLocate()
 
 void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 {
+	if (m_fileOperationActive) return;
 	HTREEITEM item = m_tree.GetSelectedItem();
 	if (point.x == -1 && point.y == -1) {
 		::GetCursorPos(&point);
@@ -1806,9 +1817,9 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 
 // keyboard
 
-BOOL CMediaBrowserWnd::PreTranslateMessage(MSG* pMsg)
+BOOL CMediaBrowserWnd::HandleBrowserKey(MSG* pMsg)
 {
-	if (m_labelEditing || m_fileOperationActive) return CWnd::PreTranslateMessage(pMsg);
+	if (m_labelEditing || m_fileOperationActive) return FALSE;
 	if (pMsg->message == WM_KEYDOWN && IsDrawerVisible()) {
 		if (pMsg->wParam == VK_F5) {
 			RefreshTree();
@@ -1838,6 +1849,12 @@ BOOL CMediaBrowserWnd::PreTranslateMessage(MSG* pMsg)
 		return TRUE;
 	}
 
+	return FALSE;
+}
+
+BOOL CMediaBrowserWnd::PreTranslateMessage(MSG* pMsg)
+{
+	if (HandleBrowserKey(pMsg)) return TRUE;
 	return CWnd::PreTranslateMessage(pMsg);
 }
 
@@ -1871,6 +1888,7 @@ BOOL CMediaBrowserWnd::OnSetCursor(CWnd* pWnd, UINT nHitTest, UINT message)
 
 void CMediaBrowserWnd::OnLButtonDown(UINT nFlags, CPoint point)
 {
+	if (m_fileOperationActive) return;
 	if (m_manualClosing) return;
 	if (r_Close.PtInRect(point)) {
 		CloseByUser();
