@@ -786,6 +786,10 @@ void CAppSettings::ResetSettings()
 	strMediaBrowserRoot.Empty();
 	mediaBrowserRoots.clear();
 	bMediaBrowserPlaySiblings = false;
+	bMediaBrowserPinned = false;
+	bMediaBrowserFollowPlayback = true;
+	bMediaBrowserAnimate = true;
+	bMediaBrowserHover = true;
 
 	// Save analog capture settings
 	iDefaultCaptureDevice = 0;
@@ -1490,6 +1494,10 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 		}
 	}
 	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_SIBLINGS, bMediaBrowserPlaySiblings);
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_PINNED, bMediaBrowserPinned);
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_FOLLOW, bMediaBrowserFollowPlayback);
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ANIMATE, bMediaBrowserAnimate);
+	profile.ReadBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_HOVER, bMediaBrowserHover);
 	iToolbarSize -= iToolbarSize % 4;
 
 	// Save analog capture settings
@@ -1622,6 +1630,10 @@ void CAppSettings::SaveMediaBrowserRoots()
 	strMediaBrowserRoot = mediaBrowserRoots.empty() ? CStringW() : mediaBrowserRoots.front().first;
 	profile.WriteString(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOT, strMediaBrowserRoot);
 	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_SIBLINGS, bMediaBrowserPlaySiblings);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_PINNED, bMediaBrowserPinned);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_FOLLOW, bMediaBrowserFollowPlayback);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ANIMATE, bMediaBrowserAnimate);
+	profile.WriteBool(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_HOVER, bMediaBrowserHover);
 }
 
 void CAppSettings::SaveSettings()
