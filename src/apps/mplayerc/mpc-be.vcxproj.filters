@@ -198,6 +198,9 @@
     <ClCompile Include="PlayerYtDlp.cpp">
       <Filter>Online</Filter>
     </ClCompile>
+    <ClCompile Include="MediaBrowserModel.cpp">
+      <Filter>Toolbars</Filter>
+    </ClCompile>
     <ClCompile Include="MediaBrowserWnd.cpp">
       <Filter>Toolbars</Filter>
     </ClCompile>
@@ -679,6 +682,9 @@
     </ClInclude>
     <ClInclude Include="PlayerYtDlp.h">
       <Filter>Online</Filter>
+    </ClInclude>
+    <ClInclude Include="MediaBrowserModel.h">
+      <Filter>Toolbars</Filter>
     </ClInclude>
     <ClInclude Include="MediaBrowserWnd.h">
       <Filter>Toolbars</Filter>
