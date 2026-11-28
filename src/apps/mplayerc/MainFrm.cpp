@@ -1328,7 +1328,7 @@ BOOL CMainFrame::PreCreateWindow(CREATESTRUCT& cs)
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg)
 {
 	if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_ESCAPE
-			&& m_wndMediaBrowser.IsDrawerVisible()) {
+			&& m_wndMediaBrowser.IsDrawerVisible() && !m_wndMediaBrowser.IsEditingRootLabel()) {
 		// The drawer is visible: Esc closes it and never reaches the fullscreen logic.
 		m_wndMediaBrowser.CloseByUser();
 		return TRUE;
