@@ -525,13 +525,19 @@ void CMediaBrowserWnd::TickMotion()
 
 // state machine
 
-bool CMediaBrowserWnd::IsInTriggerBand(const CPoint& ptScreen) const
+DWORD CMediaBrowserWnd::RevealDelayAt(const CPoint& ptScreen) const
 {
-	if (m_anchorRect.IsRectEmpty()) {
-		return false;
-	}
-	const CRect band(m_anchorRect.right - m_host->ScaleX(TRIGGER_DIP), m_anchorRect.top, m_anchorRect.right, m_anchorRect.bottom);
-	return band.PtInRect(ptScreen) ? true : false;
+	// CRect coordinates are LONG; Box uses int, both 32-bit on Windows.
+	const auto& r = m_anchorRect;
+	return MediaBrowserLayout::RevealDelayMs(
+		{ static_cast<int>(r.left), static_cast<int>(r.top), static_cast<int>(r.right), static_cast<int>(r.bottom) },
+		ptScreen.x, ptScreen.y, m_host->GetDPIX());
+}
+
+static bool IsPointerBusy()
+{
+	return ::GetCapture() || ((::GetKeyState(VK_LBUTTON) | ::GetKeyState(VK_RBUTTON) |
+		::GetKeyState(VK_MBUTTON)) & 0x8000);
 }
 
 bool CMediaBrowserWnd::IsCursorOverDrawer() const
@@ -590,22 +596,13 @@ void CMediaBrowserWnd::DisarmTimers()
 	m_timerDeadline = 0;
 }
 
-void CMediaBrowserWnd::RequestShow()
+void CMediaBrowserWnd::RequestShow(DWORD delayMs)
 {
 	if (!AfxGetAppSettings().bMediaBrowserHover || m_fileOperationActive) return;
-	if (!m_host->CanShowMediaBrowser() || ::GetCapture()) {
-		MbTrace(L"RequestShow rejected");
-		return;
-	}
-	MbTrace(L"RequestShow -> pending");
-
-	if (m_state == MBS_VISIBLE) {
-		UpdatePosition();
-		return;
-	}
-
+	if (!m_host->CanShowMediaBrowser() || IsPointerBusy()) return;
 	m_state = MBS_PENDING_SHOW;
-	StartOneShotTimer(TIMER_SHOW, SHOW_DELAY_MS);
+	m_hoverSince = GetTickCount64();
+	StartOneShotTimer(TIMER_SHOW, delayMs);
 }
 
 void CMediaBrowserWnd::RequestHide()
@@ -698,8 +695,17 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 
 		CPoint pt;
 		m_anchorRect = m_host->GetVideoViewRect();
-		if (!AfxGetAppSettings().bMediaBrowserHover || !GetCursorPos(&pt) || !m_host->CanShowMediaBrowser() || ::GetCapture() || !IsInTriggerBand(pt)) {
+		const DWORD delayMs = GetCursorPos(&pt) ? RevealDelayAt(pt) : 0;
+		if (!delayMs || !AfxGetAppSettings().bMediaBrowserHover || !m_host->CanShowMediaBrowser() ||
+				m_fileOperationActive || IsPointerBusy()) {
 			m_state = MBS_HIDDEN;
+			return;
+		}
+		// Entering the window from outside crosses the fast edge first.
+		// Honour the longer dwell if the pointer has moved further in.
+		const auto elapsed = GetTickCount64() - m_hoverSince;
+		if (elapsed < delayMs) {
+			StartOneShotTimer(TIMER_SHOW, delayMs - static_cast<DWORD>(elapsed));
 			return;
 		}
 
@@ -726,7 +732,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 			HideDrawer();
 			return;
 		}
-		if (IsCursorOverDrawer() || (m_motionActive && m_motionOpening && PointerInOpenRect()) || IsInTriggerBand(pt)) {
+		if (IsCursorOverDrawer() || (m_motionActive && m_motionOpening && PointerInOpenRect()) || RevealDelayAt(pt)) {
 			// Cursor came back (e.g. moved into a child control): stay visible.
 			m_state = MBS_VISIBLE;
 			TrackCurrentPointer();
@@ -762,43 +768,38 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 		}
 		return;
 	}
+	const DWORD delayMs = RevealDelayAt(cursor);
+	const bool inBand = delayMs != 0;
 	MbTrace(L"hostmove: state=%d inBand=%d overDrawer=%d suppress=%d shortcut=%d locked=%d",
-		(int)m_state, (int)IsInTriggerBand(ptScreen), (int)IsCursorOverDrawer(),
+		(int)m_state, (int)inBand, (int)IsCursorOverDrawer(),
 		(int)m_bSuppressAutoShowUntilLeave, (int)m_bOpenedByShortcut, (int)m_bInteractionLocked);
 
-	const bool inBand = IsInTriggerBand(cursor);
 	const bool overDrawer = IsCursorOverDrawer() || (m_motionActive && m_motionOpening && PointerInOpenRect());
 
 	if (m_bSuppressAutoShowUntilLeave) {
 		if (m_manualClosing || cursor == m_closePointer
-				|| (inBand && IsInTriggerBand(m_closePointer))) {
+				|| (inBand && RevealDelayAt(m_closePointer))) {
 			return;
 		}
 		// If the drawer closed with the cursor already outside the band,
 		// a genuine move directly into it is a new entry, not a phantom move.
 		m_bSuppressAutoShowUntilLeave = false;
 	}
-	if (!IsDrawerVisible() && ::GetCapture()) {
-		if (m_state == MBS_PENDING_SHOW) {
-			DisarmTimers();
-			m_state = MBS_HIDDEN;
-		}
-		return;
-	}
 
 	switch (m_state) {
 		case MBS_HIDDEN:
 			if (inBand) {
-				RequestShow();
+				RequestShow(delayMs);
 			}
 			break;
 
 		case MBS_PENDING_SHOW:
-			if (!inBand) {
-				// Left the band before confirmation: drop the request.
-				KillTimer(TIMER_SHOW);
-				m_timerDeadline = 0;
+			if (!inBand || IsPointerBusy()) {
+				DisarmTimers();
 				m_state = MBS_HIDDEN;
+			} else if (GetTickCount64() + delayMs < m_timerDeadline) {
+				// Reach the fast edge without waiting for the longer dwell.
+				StartOneShotTimer(TIMER_SHOW, delayMs);
 			}
 			break;
 
@@ -830,6 +831,10 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 
 void CMediaBrowserWnd::OnHostClick()
 {
+	if (m_state == MBS_PENDING_SHOW) {
+		DisarmTimers();
+		m_state = MBS_HIDDEN;
+	}
 	// A click on the host while the drawer was opened by shortcut ends the grace period.
 	if (m_bOpenedByShortcut) {
 		m_bOpenedByShortcut = false;

@@ -60,10 +60,8 @@ private:
 		MBS_CLOSING,
 	};
 
-	static constexpr DWORD SHOW_DELAY_MS = 30;
 	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
-	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
 	static constexpr int    MIN_WIDTH_DIP = 220;
 	static constexpr int    MAX_WIDTH_DIP = 600;
@@ -71,6 +69,7 @@ private:
 	std::unique_ptr<IMediaBrowserHost> m_host;
 
 	BrowserState m_state = MBS_HIDDEN;
+	ULONGLONG m_hoverSince = 0;                  // start of the current uninterrupted hover
 	ULONGLONG m_timerDeadline = 0;               // GetTickCount64 deadline of the armed one-shot timer
 
 	bool m_bPinned = false;                      // Pin button: freeze auto-hide
@@ -207,12 +206,12 @@ private:
 	bool TimerExpired(const UINT_PTR timerId) const;
 	void DisarmTimers();
 
-	bool IsInTriggerBand(const CPoint& ptScreen) const;
+	DWORD RevealDelayAt(const CPoint& ptScreen) const;
 	bool IsCursorOverDrawer() const;
 	bool IsAutoHideFrozen() const;
 	bool IsMouseCapturedInDrawer() const;
 
-	void RequestShow();
+	void RequestShow(DWORD delayMs);
 	void RequestHide();
 	void HideDrawer(bool bSuppressAutoShow = false, bool restoreFocus = true);
 	void UpdatePosition();

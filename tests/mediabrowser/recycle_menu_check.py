@@ -4,8 +4,8 @@
 Run beside gui_step1_check.py in a built checkout, with other MPC-BE instances
 closed. Default: inspect and dismiss the native menu with targeted messages;
 verify selection through Delete + cancel. --click-fixture enables actual mouse
-input in the temporary player. --light tests
-the other theme. --recycle-fixture explicitly adds a locked-file refusal and
+input in the temporary player, including right-clicking B while A's popup
+is still open. --light tests the other theme. --recycle-fixture explicitly adds a locked-file refusal and
 a playing-file recycle on temporary synthetic AVIs only. Do not approve any
 permanent-delete prompt. No Windows Shell prompt is auto-accepted.
 """
@@ -24,6 +24,8 @@ u = g.user32
 u.GetMenuItemCount.argtypes = [w.HMENU]
 u.GetMenuItemID.argtypes = [w.HMENU, c.c_int]
 u.GetMenuItemID.restype = w.UINT
+u.GetSubMenu.argtypes = [w.HMENU, c.c_int]
+u.GetSubMenu.restype = w.HMENU
 u.GetMenuState.argtypes = [w.HMENU, w.UINT, w.UINT]
 u.GetMenuState.restype = w.UINT
 u.GetMenuStringW.argtypes = [w.HMENU, w.UINT, w.LPWSTR, c.c_int, w.UINT]
@@ -34,6 +36,7 @@ u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 MN_GETHMENU, WM_CANCELMODE, WM_GETTEXT = 0x01E1, 0x001F, 0x000D
 TVM_GETITEMHEIGHT, LB_GETITEMHEIGHT, LB_GETCOUNT = 0x111C, 0x01A1, 0x018B
 MF_OWNERDRAW, MF_DISABLED, MF_GRAYED = 0x100, 2, 1
+MF_BYPOSITION, MF_SEPARATOR = 0x400, 0x800
 IDYES, IDNO, IDOK = 6, 7, 1
 
 
@@ -42,13 +45,13 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def wait(fn, label, timeout=6):
+def wait(fn, label, timeout=6, poll=.04):
     stop = time.monotonic() + timeout
     while time.monotonic() < stop:
         value = fn()
         if value:
             return value
-        time.sleep(.04)
+        time.sleep(poll)
     raise RuntimeError("Timeout: " + label)
 
 
@@ -109,43 +112,87 @@ def click(pid, hwnd, x, y, right=False):
             and not any(u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18))
             and u.GetCursorPos(c.byref(point)) and (point.x, point.y) == (x, y)
             and u.WindowFromPoint(point) == hwnd, "Pointer or foreground changed; abort")
+    sent = time.monotonic()
     require(u.SendInput(3, events, c.sizeof(Input)) == 3, "Input refused by Windows")
+    return sent
 
 
-def menu(pid, drawer, control, row, command=None, *, interactive=False):
-    # The two AVIs are both visible at launch. Hit near the right edge,
-    # outside the label, not just the icon or filename.
+def entries(handle):
+    keys = []
+    for i in range(u.GetMenuItemCount(handle)):
+        flags = u.GetMenuState(handle, i, MF_BYPOSITION)
+        require(flags != 0xFFFFFFFF, "Cannot inspect menu state")
+        submenu = u.GetSubMenu(handle, i)
+        # For submenus the high byte is the item count, not MF_OWNERDRAW.
+        if submenu:
+            flags &= 0xFF
+        if flags & MF_SEPARATOR:
+            continue
+        label = c.create_unicode_buffer(256)
+        u.GetMenuStringW(handle, i, label, len(label), MF_BYPOSITION)
+        require(label.value.strip() and not flags & (MF_OWNERDRAW | MF_DISABLED | MF_GRAYED),
+                f"Entry {i}: blank, owner-drawn or disabled")
+        key = "playlist" if submenu else u.GetMenuItemID(handle, i)
+        keys.append((key, i, label.value, submenu))
+    return keys
+
+
+def menu(pid, drawer, control, row, command=None, *, interactive=False, switch_to=None):
+    tree = control == g.find_tree(drawer)
     a, b, r, bottom = g.client_rect_screen(control)
-    height = u.SendMessageW(control, TVM_GETITEMHEIGHT if control == g.find_tree(drawer)
-                            else LB_GETITEMHEIGHT, 0, 0)
-    y = b + row * height + height // 2
-    require(height > 0 and y < bottom, "Fixture row not visible")
+    height = u.SendMessageW(control, TVM_GETITEMHEIGHT if tree else LB_GETITEMHEIGHT, 0, 0)
+    x = r - 18  # Hit the row outside the filename.
+
+    def row_y(index):
+        y = b + index * height + height // 2
+        require(height > 0 and y < bottom, "Fixture row not visible")
+        return y
+
+    y = row_y(row)
+
+    def popup_ready():
+        for popup in windows("#32768", pid):
+            handle = u.SendMessageW(popup, MN_GETHMENU, 0, 0)
+            rect = w.RECT()
+            if (handle and u.GetMenuItemRect(None, handle, 0, c.byref(rect))
+                    and rect.right > rect.left and rect.bottom > rect.top):
+                return popup, handle
+
     if interactive:
-        click(pid, control, r - 18, y, True)
+        click(pid, control, x, y, True)
     else:
         # Exercise our native right-button route without touching the system
         # pointer. The popup is inspected and dismissed, never clicked.
         require(owned(control, pid), "Unexpected control owner")
-        lp = ((y - b) << 16) | ((r - 18 - a) & 0xFFFF)
+        lp = ((y - b) << 16) | ((x - a) & 0xFFFF)
         require(u.PostMessageW(control, 0x0204, 2, lp) and u.PostMessageW(control, 0x0205, 0, lp),
                 "Cannot post right button messages")
-    popup = wait(lambda: windows("#32768", pid), "native context menu")[0]
-    handle = wait(lambda: u.SendMessageW(popup, MN_GETHMENU, 0, 0), "menu handle")
-    time.sleep(.18)
-    positions = {u.GetMenuItemID(handle, i): i for i in range(u.GetMenuItemCount(handle))}
+    popup, handle = wait(popup_ready, "native context menu")
+    if switch_to:
+        # Actual input only. Do not close A, inject a command or retry the
+        # click: the system popup must release the next right-click itself.
+        require(interactive and tree and command == 17, "Unsafe switch test")
+        def current():
+            return u.SendMessageW(control, g.TVM_GETNEXTITEM, g.TVGN_CARET, 0)
+        initial, second_row, expected = switch_to
+        require(initial and expected and current() == initial and u.IsWindowVisible(popup),
+                "Expected A before switching")
+        sent = click(pid, control, x, row_y(second_row), True)
+        popup, handle = wait(lambda: current() == expected and popup_ready(),
+                             "one right-click transfers popup from A to B", poll=.005)
+        print(f"PASS A to B: input to observed selection and menu bounds {(time.monotonic() - sent)*1000:.0f} ms")
+
+    top = entries(handle)
+    expected = [10, "playlist", 15] + ([16] if tree else []) + [17] + ([18] if command == 18 else [])
+    require([e[0] for e in top] == expected, f"Unexpected file menu: {[e[0] for e in top]}")
+    require([e[0] for e in entries(top[1][3])] == [13, 14, 11, 12], "Missing playlist actions")
     rects = {}
-    for item in (10, 17, 18):
-        require(item in positions, f"Action {item} missing")
-        label = c.create_unicode_buffer(256)
-        flags = u.GetMenuState(handle, item, 0)
-        u.GetMenuStringW(handle, item, label, len(label), 0)
-        require(label.value.strip() and not flags & (MF_OWNERDRAW | MF_DISABLED | MF_GRAYED),
-                f"Action {item}: blank, owner-drawn or disabled")
+    for item, position, label, _ in top:
         rect = w.RECT()
-        require(u.GetMenuItemRect(None, handle, positions[item], c.byref(rect)), "No menu bounds")
+        require(u.GetMenuItemRect(None, handle, position, c.byref(rect)), "No menu bounds")
         width, height = rect.right - rect.left, rect.bottom - rect.top
         require(width >= 100 and height >= 14, f"Action {item} too small: {width}x{height}")
-        print(f"PASS native action {item}: {label.value} ({width}x{height})")
+        print(f"PASS native action {item}: {label} ({width}x{height})")
         rects[item] = rect
     if command is None or not interactive:
         require(owned(drawer, pid), "Unexpected popup owner")
@@ -204,6 +251,11 @@ def check(proc, media, recycle, interactive):
     require(not windows("#32770", pid) and first.exists() and second.exists(), "dismiss changed files")
     menu(pid, drawer, tree, 1, 17, interactive=interactive)
     answer(pid, first, IDNO)
+    if interactive:
+        menu(pid, drawer, tree, 1, 17, interactive=True, switch_to=(node(first), 2, node(second)))
+        answer(pid, second, IDNO)
+        require(first.exists() and second.exists(), "Switching targets changed files")
+        print("PASS the second menu confirms B, not A; cancelled")
     edit, results = u.GetDlgItem(drawer, 2), u.GetDlgItem(drawer, 3)
     def search(s):
         buf = c.create_unicode_buffer(s)

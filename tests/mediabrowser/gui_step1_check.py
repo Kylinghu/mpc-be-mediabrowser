@@ -665,9 +665,22 @@ def run_checks(proc, fixture):
           "onset=%s" % ("not observed" if close_onset is None else "%.0fms" % close_onset))
     check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
 
-    # 4. Esc close + re-trigger suppression
-    move_cursor(band_x, band_y)
-    check("re-trigger after leave", wait_visible(dw, 0.8))
+    # 4. Use the settled drawer edge, not the desktop edge. A normal
+    # window and a maximized window must both open from inside the video.
+    get_dpi = getattr(user32, "GetDpiForWindow", None)
+    if get_dpi:
+        get_dpi.argtypes = [wt.HWND]
+        dpi = get_dpi(main_hwnd) or 96
+        move_cursor(drc.right - (40 * dpi + 48) // 96, band_y)
+        time.sleep(0.22)
+        check("40 DIP outside activation band", not user32.IsWindowVisible(dw))
+        move_cursor(drc.right - (24 * dpi + 48) // 96, band_y)
+        check("24 DIP inside activation band", wait_visible(dw, 0.8))
+    else:
+        move_cursor(band_x, band_y)
+        check("re-trigger after leave", wait_visible(dw, 0.8))
+
+    # Esc suppresses reopening across both the extended and fast bands.
     user32.PostMessageW(main_hwnd, WM_KEYDOWN, VK_ESCAPE, 0)
     check("Esc closes drawer", wait_hidden(dw, 0.8))
     time.sleep(0.15)
@@ -679,7 +692,7 @@ def run_checks(proc, fixture):
     move_cursor(band_x, band_y)
     check("re-shows after leaving band", wait_visible(dw, 0.8))
 
-    # Close with the pointer inside the drawer but outside the 8-DIP band.
+    # Close with the pointer inside the drawer but outside the entire activation band.
     # A stationary cursor must not reopen it; the next direct edge entry must.
     drc = rect_of(dw)
     move_cursor((drc.left + drc.right) // 2, band_y)

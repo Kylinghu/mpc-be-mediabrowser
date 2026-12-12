@@ -30,6 +30,18 @@ struct Box {
 	int Width() const { return x1 - x0; }
 	int Height() const { return y1 - y0; }
 };
+// In screen pixels, anchored to the *video view*, not the monitor or frame.
+// Preserve the old fast edge. A brief dwell further inside avoids opening
+// over the picture when the pointer simply crosses the player boundary.
+inline unsigned RevealDelayMs(Box view, int x, int y, int dpi)
+{
+	if (view.Empty() || x < view.x0 || x >= view.x1 || y < view.y0 || y >= view.y1) return 0;
+	const int distance = view.x1 - x; // RECT right is exclusive
+	if (distance <= (8 * dpi + 48) / 96) return 30;
+	const int band = std::min((32 * dpi + 48) / 96, view.Width() / 12);
+	return distance <= band ? 90 : 0;
+}
+
 struct Plan {
 	Box title, add, locate, refresh, pin, close;
 	Box field, edit, clear, sort, body;

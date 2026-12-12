@@ -16,6 +16,26 @@ int main()
 {
 	int cases = 0;
 	for (int dpi : {96, 108, 120, 144, 168, 192, 216, 240, 288, 384}) {
+		// Work from the viewport's right edge even on a negative-origin
+		// display. Window chrome and adjacent displays must stay inert.
+		const auto px = [dpi](int dip) { return (dip * dpi + 48) / 96; };
+		for (int right : {-100, 850, 1920, 3840}) {
+			for (int dip : {240, 384, 800, 1920}) {
+				const Box view{right - px(dip), -120, right, 560};
+				const int band = std::min(px(32), view.Width() / 12);
+				assert(!RevealDelayMs(view, right, 0, dpi));
+				assert(!RevealDelayMs(view, right - 1, -121, dpi));
+				assert(!RevealDelayMs(view, right - 1, 560, dpi));
+				assert(RevealDelayMs(view, right - 1, -120, dpi) == 30);
+				assert(RevealDelayMs(view, right - px(8), 559, dpi) == 30);
+				assert(RevealDelayMs(view, right - px(8) - 1, 0, dpi) == 90);
+				assert(RevealDelayMs(view, right - band, 0, dpi) == 90);
+				assert(!RevealDelayMs(view, right - band - 1, 0, dpi));
+			}
+		}
+		assert(!RevealDelayMs({}, 0, 0, dpi));
+		assert(!RevealDelayMs({0, 0, 4, 60}, -1, 5, dpi));
+		assert(RevealDelayMs({0, 0, 4, 60}, 0, 5, dpi) == 30);
 		for (int dip = 0; dip <= 600; ++dip) {
 			for (int h : {0, 22, 32, 60, 89, 90, 96, 120, 157, 158, 256, 420, 860}) {
 				for (bool filtering : {false, true}) {

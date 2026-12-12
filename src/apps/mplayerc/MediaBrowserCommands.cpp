@@ -409,66 +409,89 @@ void CMediaBrowserWnd::OnContextMenu(CWnd* source, CPoint point)
 	CMenu menu;
 	if (!menu.CreatePopupMenu()) return;
 	if (video) {
+		// Do not build the browser settings or sort menus for every file.
+		// Folder and background clicks still expose all browser commands.
+		CMenu playlist;
+		if (!playlist.CreatePopupMenu()) return;
+		playlist.AppendMenuW(MF_STRING, 13, BrowserText(IDS_MB_PLAY_NEXT));
+		playlist.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
+		playlist.AppendMenuW(MF_SEPARATOR);
+		playlist.AppendMenuW(MF_STRING, 11, BrowserText(IDS_MB_PLAY_FROM));
+		playlist.AppendMenuW(MF_STRING, 12, BrowserText(IDS_MB_PLAY_FOLDER));
 		menu.AppendMenuW(MF_STRING, 10, BrowserText(IDS_MB_PLAY));
-		menu.AppendMenuW(MF_STRING, 11, BrowserText(IDS_MB_PLAY_FROM));
-		menu.AppendMenuW(MF_STRING, 12, BrowserText(IDS_MB_PLAY_FOLDER));
-		menu.AppendMenuW(MF_STRING, 13, BrowserText(IDS_MB_PLAY_NEXT));
-		menu.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
+		if (!menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(playlist.m_hMenu), BrowserText(IDS_PLAYLIST_CAPTION))) return;
+		playlist.Detach(); // ownership transferred to menu
 		menu.AppendMenuW(MF_SEPARATOR);
-	} else if (node) {
-		menu.AppendMenuW(MF_STRING, 12, BrowserText(IDS_MB_PLAY_FOLDER));
-		menu.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
-		menu.AppendMenuW(MF_SEPARATOR);
-	}
-	// Keep the file menu about this video. Global commands move to the
-	// existing Browser settings submenu; their IDs and shortcuts stay intact.
-	CMenu options;
-	if (!options.CreatePopupMenu()) return;
-	auto& general = video ? options : menu;
-	general.AppendMenuW(MF_STRING, 1, BrowserText(IDS_MB_ADD_ROOT));
-	general.AppendMenuW(MF_STRING, 2, BrowserText(IDS_MB_REFRESH));
-	general.AppendMenuW(MF_STRING, 3, BrowserText(IDS_MB_REFRESH_ALL));
-	general.AppendMenuW(MF_STRING | (m_currentPath.IsEmpty() ? MF_GRAYED : 0), 4, BrowserText(IDS_MB_LOCATE));
-	general.AppendMenuW(MF_STRING | (AfxGetAppSettings().bMediaBrowserPlaySiblings ? MF_CHECKED : 0), 5, BrowserText(IDS_MB_SIBLINGS));
-	if (root) {
-		menu.AppendMenuW(MF_SEPARATOR);
-		menu.AppendMenuW(MF_STRING, 6, BrowserText(IDS_MB_ROOT_NAME));
-		menu.AppendMenuW(MF_STRING, 7, BrowserText(IDS_MB_ROOT_UP));
-		menu.AppendMenuW(MF_STRING, 8, BrowserText(IDS_MB_ROOT_DOWN));
-		menu.AppendMenuW(MF_STRING, 9, BrowserText(IDS_MB_ROOT_REMOVE));
-	}
-	if (node) menu.AppendMenuW(MF_STRING, 15, BrowserText(IDS_MB_EXPLORER));
-	if (video) {
-		menu.AppendMenuW(MF_SEPARATOR);
+		menu.AppendMenuW(MF_STRING, 15, BrowserText(IDS_MB_EXPLORER));
 		if (!search) menu.AppendMenuW(MF_STRING, 16, BrowserText(IDS_MB_RENAME));
 		menu.AppendMenuW(MF_STRING, 17, BrowserText(IDS_MB_RECYCLE));
-		menu.AppendMenuW(MF_STRING, 18, BrowserText(IDS_MB_RECYCLE_NEXT));
+		if (path.CompareNoCase(m_currentPath) == 0)
+			menu.AppendMenuW(MF_STRING, 18, BrowserText(IDS_MB_RECYCLE_NEXT));
+	} else {
+		if (node) {
+			menu.AppendMenuW(MF_STRING, 12, BrowserText(IDS_MB_PLAY_FOLDER));
+			menu.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
+			menu.AppendMenuW(MF_SEPARATOR);
+		}
+		menu.AppendMenuW(MF_STRING, 1, BrowserText(IDS_MB_ADD_ROOT));
+		menu.AppendMenuW(MF_STRING, 2, BrowserText(IDS_MB_REFRESH));
+		menu.AppendMenuW(MF_STRING, 3, BrowserText(IDS_MB_REFRESH_ALL));
+		menu.AppendMenuW(MF_STRING | (m_currentPath.IsEmpty() ? MF_GRAYED : 0), 4, BrowserText(IDS_MB_LOCATE));
+		menu.AppendMenuW(MF_STRING | (AfxGetAppSettings().bMediaBrowserPlaySiblings ? MF_CHECKED : 0), 5, BrowserText(IDS_MB_SIBLINGS));
+		if (root) {
+			menu.AppendMenuW(MF_SEPARATOR);
+			menu.AppendMenuW(MF_STRING, 6, BrowserText(IDS_MB_ROOT_NAME));
+			menu.AppendMenuW(MF_STRING, 7, BrowserText(IDS_MB_ROOT_UP));
+			menu.AppendMenuW(MF_STRING, 8, BrowserText(IDS_MB_ROOT_DOWN));
+			menu.AppendMenuW(MF_STRING, 9, BrowserText(IDS_MB_ROOT_REMOVE));
+		}
+		if (node) menu.AppendMenuW(MF_STRING, 15, BrowserText(IDS_MB_EXPLORER));
+
+		CMenu options;
+		if (!options.CreatePopupMenu()) return;
+		const auto& settings = AfxGetAppSettings();
+		options.AppendMenuW(MF_STRING | (settings.bMediaBrowserFollowPlayback ? MF_CHECKED : 0), 19, BrowserText(IDS_MB_FOLLOW));
+		options.AppendMenuW(MF_STRING | (settings.bMediaBrowserAnimate ? MF_CHECKED : 0), 20, BrowserText(IDS_MB_ANIMATE));
+		options.AppendMenuW(MF_STRING | (settings.bMediaBrowserHover ? MF_CHECKED : 0), 21, BrowserText(IDS_MB_HOVER));
+		options.AppendMenuW(MF_STRING | (m_bPinned ? MF_CHECKED : 0), 22, BrowserText(IDS_MB_PIN));
+		options.AppendMenuW(MF_STRING | (settings.bMediaBrowserRenameSubtitles ? MF_CHECKED : 0), 23, BrowserText(IDS_MB_RENAME_SUBS));
+		CMenu sorting;
+		if (!sorting.CreatePopupMenu()) return;
+		sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 0 ? MF_CHECKED : 0), 24, BrowserText(IDS_MB_SORT_NAME));
+		sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 1 ? MF_CHECKED : 0), 25, BrowserText(IDS_MB_SORT_MODIFIED));
+		sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 2 ? MF_CHECKED : 0), 26, BrowserText(IDS_MB_SORT_SIZE));
+		menu.AppendMenuW(MF_SEPARATOR);
+		if (!menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(sorting.m_hMenu), BrowserText(IDS_MB_SORT))) return;
+		sorting.Detach();
+		if (!menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.m_hMenu), BrowserText(IDS_MB_SETTINGS))) return;
+		options.Detach();
 	}
-	if (video) options.AppendMenuW(MF_SEPARATOR);
-	const auto& settings = AfxGetAppSettings();
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserFollowPlayback ? MF_CHECKED : 0), 19, BrowserText(IDS_MB_FOLLOW));
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserAnimate ? MF_CHECKED : 0), 20, BrowserText(IDS_MB_ANIMATE));
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserHover ? MF_CHECKED : 0), 21, BrowserText(IDS_MB_HOVER));
-	options.AppendMenuW(MF_STRING | (m_bPinned ? MF_CHECKED : 0), 22, BrowserText(IDS_MB_PIN));
-	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserRenameSubtitles ? MF_CHECKED : 0), 23, BrowserText(IDS_MB_RENAME_SUBS));
-	CMenu sorting;
-	sorting.CreatePopupMenu();
-	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 0 ? MF_CHECKED : 0), 24, BrowserText(IDS_MB_SORT_NAME));
-	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 1 ? MF_CHECKED : 0), 25, BrowserText(IDS_MB_SORT_MODIFIED));
-	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 2 ? MF_CHECKED : 0), 26, BrowserText(IDS_MB_SORT_SIZE));
-	menu.AppendMenuW(MF_SEPARATOR);
-	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(sorting.Detach()), BrowserText(IDS_MB_SORT));
-	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.Detach()), BrowserText(IDS_MB_SETTINGS));
+
+	// Use MPC-BE's native right-button tracking (MainFrm.cpp). Leave a
+	// clear column under the pointer so the next row is not under this
+	// popup. Choose the roomy side of the actual monitor, including on
+	// desktops with negative screen coordinates.
+	UINT flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_NOANIMATION;
+	if (video && !keyboard) {
+		flags |= TPM_RIGHTBUTTON;
+		MONITORINFO monitor{};
+		monitor.cbSize = sizeof(monitor);
+		const bool openLeft = !::GetMonitorInfoW(::MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &monitor)
+			|| point.x - monitor.rcWork.left >= monitor.rcWork.right - point.x;
+		const int gap = m_host->ScaleX(12);
+		if (openLeft) flags |= TPM_RIGHTALIGN;
+		point.x += openLeft ? -gap : gap;
+	}
 	m_menuActive = true;
 	// The drawer owns this popup. The frame's dark-menu helper switches
 	// every item to owner-draw, but only the frame handles menu metrics
 	// and painting. Keep native text items, including all submenus.
-	UINT cmd = menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, this);
+	UINT cmd = menu.TrackPopupMenu(flags, point.x, point.y, this);
 	if (session.expired()) return;
 	m_menuActive = false;
 	// A modal menu can outlive its original row. Resolve the same node
 	// again, never a different file now displayed at the same location.
-	if (node && ItemById(targetId) != item) cmd = 0;
+	if (cmd && node && ItemById(targetId) != item) cmd = 0;
 	switch (cmd) {
 		case 1:
 			if (m_filterActive) m_search.SetWindowTextW(L"");
@@ -494,7 +517,7 @@ void CMediaBrowserWnd::OnContextMenu(CWnd* source, CPoint point)
 		case 14: PlayNode(item, PlayMode::Append); break;
 		case 16: if (video) m_tree.EditLabel(item); break;
 		case 17: if (video) DeleteVideo(item, false); break;
-		case 18: if (video) DeleteVideo(item, true); break;
+		case 18: if (video && path.CompareNoCase(m_currentPath) == 0) DeleteVideo(item, true); break;
 		case 19: {
 			auto& s = AfxGetAppSettings();
 			s.bMediaBrowserFollowPlayback = !s.bMediaBrowserFollowPlayback;
