@@ -27,6 +27,36 @@
 #include <shellapi.h>
 #include <commctrl.h>
 
+namespace {
+	HTREEITEM HitBrowserRow(CTreeCtrl& tree, CPoint screen)
+	{
+		CRect client;
+		tree.GetClientRect(&client);
+		tree.ScreenToClient(&screen);
+		if (!client.PtInRect(screen)) return nullptr;
+		UINT flags = 0;
+		const auto item = tree.HitTest(screen, &flags);
+		return item && (flags & (TVHT_ONITEM | TVHT_ONITEMRIGHT))
+			&& !(flags & TVHT_ONITEMBUTTON) ? item : nullptr;
+	}
+
+	void ShowFileError(HWND owner, const CStringW& path, const MediaBrowserFileOps::Result& result)
+	{
+		CStringW detail;
+		const DWORD code = HRESULT_FACILITY(result.hr) == FACILITY_WIN32 ? HRESULT_CODE(result.hr) : result.hr;
+		LPWSTR systemMessage = nullptr;
+		if (::FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+				nullptr, code, 0, reinterpret_cast<LPWSTR>(&systemMessage), 0, nullptr)) {
+			detail = systemMessage;
+			::LocalFree(systemMessage);
+			detail.Trim();
+		} else detail.Format(L"0x%08lX", static_cast<unsigned long>(result.hr));
+		CStringW error = BrowserText(IDS_MB_FILE_FAILED) + detail + L"\n\n" + path;
+		if (result.rollbackIncomplete) error += BrowserText(IDS_MB_ROLLBACK);
+		::MessageBoxW(owner, error, BrowserText(IDS_MEDIABROWSER_TITLE), MB_OK | MB_ICONERROR);
+	}
+}
+
 void CMediaBrowserWnd::DeleteVideo(HTREEITEM item, bool playNext)
 {
 	const auto it = m_nodes.find(item);
@@ -53,11 +83,16 @@ void CMediaBrowserWnd::InvalidateFolder(HTREEITEM item)
 void CMediaBrowserWnd::UpdateFileNodes(const CStringW& oldPath, const CStringW& newPath)
 {
 	std::vector<HTREEITEM> removed;
-	std::set<HTREEITEM> parents;
+	std::vector<HTREEITEM> parents;
+	const auto folder = MediaBrowserPath::Normalize(oldPath.Left(oldPath.ReverseFind(L'\\') + 1));
 	for (const auto& pair : m_nodes) {
-		if (pair.second.kind == NodeKind::Video && pair.second.path.CompareNoCase(oldPath) == 0) {
-			removed.push_back(pair.first);
-			parents.insert(m_tree.GetParentItem(pair.first));
+		const auto& node = pair.second;
+		if (node.kind == NodeKind::Video) {
+			if (node.path.CompareNoCase(oldPath) == 0) removed.push_back(pair.first);
+		} else if (node.path.CompareNoCase(folder) == 0) {
+			// An overlapping root may still have a pending result containing
+			// this file, even when its row has not yet been inserted.
+			parents.push_back(pair.first);
 		}
 	}
 	// Invalidate before deleting handles that an incremental scan may have
@@ -104,8 +139,15 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 			return;
 		}
 	}
-	if (!::IsWindow(m_hWnd) || !ItemById(id) || frame->IsMediaBusy()) {
+	// The confirmation dialog pumps messages. Do not redirect an old
+	// command to the current selection or a recycled tree handle.
+	if (!::IsWindow(m_hWnd) || ItemById(id) != item) {
 		EndFileChange();
+		return;
+	}
+	if (frame->IsMediaBusy()) {
+		::MessageBoxW(frame->GetSafeHwnd(), BrowserText(IDS_MB_PLAYER_BUSY), BrowserText(IDS_MEDIABROWSER_TITLE), MB_OK | MB_ICONINFORMATION);
+		if (!session.expired()) EndFileChange();
 		return;
 	}
 	// Capture the intended sibling before changing the tree, without probing
@@ -145,6 +187,7 @@ void CMediaBrowserWnd::ExecuteFileChange(uint64_t id, const CStringW& newName, b
 	if (!m_fileWorker.Submit(frame->GetSafeHwnd(), path, newName, AfxGetAppSettings().bMediaBrowserRenameSubtitles, VideoExtensions())) {
 		m_fileChange.reset();
 		if (current && !m_closeAfterFileOperation) ReopenBrowserFile(path, playback.position, &playback);
+		if (!session.expired()) ShowFileError(frame->GetSafeHwnd(), path, {HRESULT_FROM_WIN32(ERROR_NOT_READY)});
 		if (!session.expired()) EndFileChange();
 		return;
 	}
@@ -194,20 +237,7 @@ void CMediaBrowserWnd::FinishFileChange()
 	if (!result.ok()) {
 		if (restore) ReopenBrowserFile(change->path, change->playback.position, &change->playback);
 		if (session.expired()) return;
-		if (!result.cancelled) {
-			CStringW detail;
-			const DWORD code = HRESULT_FACILITY(result.hr) == FACILITY_WIN32 ? HRESULT_CODE(result.hr) : result.hr;
-			LPWSTR systemMessage = nullptr;
-			if (::FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-					nullptr, code, 0, reinterpret_cast<LPWSTR>(&systemMessage), 0, nullptr)) {
-				detail = systemMessage;
-				::LocalFree(systemMessage);
-				detail.Trim();
-			} else detail.Format(L"0x%08lX", static_cast<unsigned long>(result.hr));
-			CStringW error = BrowserText(IDS_MB_FILE_FAILED) + detail + L"\n\n" + change->path;
-			if (result.rollbackIncomplete) error += BrowserText(IDS_MB_ROLLBACK);
-			::MessageBoxW(frame->GetSafeHwnd(), error, BrowserText(IDS_MEDIABROWSER_TITLE), MB_OK | MB_ICONERROR);
-		}
+		if (!result.cancelled) ShowFileError(frame->GetSafeHwnd(), change->path, result);
 		if (!session.expired()) EndFileChange();
 		return;
 	}
@@ -310,10 +340,8 @@ void CMediaBrowserWnd::OnTreeDblclk(NMHDR*, LRESULT* pResult)
 	*pResult = TRUE;
 	CPoint point;
 	if (!GetCursorPos(&point)) return;
-	m_tree.ScreenToClient(&point);
-	UINT flags = 0;
-	const auto item = m_tree.HitTest(point, &flags);
-	if (!item || !(flags & TVHT_ONITEM)) return;
+	const auto item = HitBrowserRow(m_tree, point);
+	if (!item) return;
 	if (item == m_hint) {
 		BrowseForRoot();
 		return;
@@ -328,26 +356,56 @@ void CMediaBrowserWnd::OnTreeDblclk(NMHDR*, LRESULT* pResult)
 	}
 }
 
-void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
+void CMediaBrowserWnd::OnContextMenu(CWnd* source, CPoint point)
 {
-	if (m_fileOperationActive) return;
+	if (m_fileOperationActive || m_menuActive || m_labelEditing) return;
 	const std::weak_ptr<int> session = m_windowSession;
-	HTREEITEM item = m_tree.GetSelectedItem();
-	if (point.x == -1 && point.y == -1) {
-		::GetCursorPos(&point);
+	const bool keyboard = point.x == -1 && point.y == -1;
+	const bool search = m_filterActive;
+	HTREEITEM item = nullptr;
+	CRect row;
+	if (search) {
+		// The results list covers the tree. Never use the hidden tree's
+		// selection or hit-test a mouse coordinate against both controls.
+		int index = LB_ERR;
+		if (keyboard) {
+			if (source == &m_searchResults || ::GetFocus() == m_searchResults.m_hWnd)
+				index = m_searchResults.GetCurSel();
+		} else {
+			CPoint local(point);
+			m_searchResults.ScreenToClient(&local);
+			BOOL outside = FALSE;
+			index = m_searchResults.ItemFromPoint(local, outside);
+			if (outside || m_searchResults.GetItemRect(index, &row) == LB_ERR || !row.PtInRect(local))
+				index = LB_ERR;
+		}
+		if (index >= 0 && static_cast<size_t>(index) < m_searchIds.size()) {
+			item = ItemById(m_searchIds[index]);
+			if (item) {
+				m_searchResults.SetCurSel(index);
+				if (keyboard && m_searchResults.GetItemRect(index, &row) != LB_ERR) {
+					point = row.CenterPoint();
+					m_searchResults.ClientToScreen(&point);
+				}
+			}
+		}
+	} else if (keyboard) {
+		if (source == &m_tree || ::GetFocus() == m_tree.m_hWnd) item = m_tree.GetSelectedItem();
+		if (item && m_tree.GetItemRect(item, &row, FALSE)) {
+			point = row.CenterPoint();
+			m_tree.ClientToScreen(&point);
+		}
 	} else {
-		CPoint local(point);
-		m_tree.ScreenToClient(&local);
-		UINT flags = 0;
-		item = m_tree.HitTest(local, &flags);
-		if (item && (flags & TVHT_ONITEM)) m_tree.SelectItem(item);
-		else item = nullptr;
+		item = HitBrowserRow(m_tree, point);
+		if (item) m_tree.SelectItem(item);
 	}
+	if (keyboard && point.x == -1 && point.y == -1) ::GetCursorPos(&point);
 	const auto it = m_nodes.find(item);
 	const bool root = it != m_nodes.end() && it->second.kind == NodeKind::Root;
 	const bool video = it != m_nodes.end() && it->second.kind == NodeKind::Video;
 	const bool node = it != m_nodes.end();
 	const auto path = node ? it->second.path : CStringW();
+	const uint64_t targetId = node ? it->second.id : 0;
 	CMenu menu;
 	if (!menu.CreatePopupMenu()) return;
 	if (video) {
@@ -362,11 +420,16 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 		menu.AppendMenuW(MF_STRING, 14, BrowserText(IDS_MB_APPEND));
 		menu.AppendMenuW(MF_SEPARATOR);
 	}
-	menu.AppendMenuW(MF_STRING, 1, BrowserText(IDS_MB_ADD_ROOT));
-	menu.AppendMenuW(MF_STRING, 2, BrowserText(IDS_MB_REFRESH));
-	menu.AppendMenuW(MF_STRING, 3, BrowserText(IDS_MB_REFRESH_ALL));
-	menu.AppendMenuW(MF_STRING | (m_currentPath.IsEmpty() ? MF_GRAYED : 0), 4, BrowserText(IDS_MB_LOCATE));
-	menu.AppendMenuW(MF_STRING | (AfxGetAppSettings().bMediaBrowserPlaySiblings ? MF_CHECKED : 0), 5, BrowserText(IDS_MB_SIBLINGS));
+	// Keep the file menu about this video. Global commands move to the
+	// existing Browser settings submenu; their IDs and shortcuts stay intact.
+	CMenu options;
+	if (!options.CreatePopupMenu()) return;
+	auto& general = video ? options : menu;
+	general.AppendMenuW(MF_STRING, 1, BrowserText(IDS_MB_ADD_ROOT));
+	general.AppendMenuW(MF_STRING, 2, BrowserText(IDS_MB_REFRESH));
+	general.AppendMenuW(MF_STRING, 3, BrowserText(IDS_MB_REFRESH_ALL));
+	general.AppendMenuW(MF_STRING | (m_currentPath.IsEmpty() ? MF_GRAYED : 0), 4, BrowserText(IDS_MB_LOCATE));
+	general.AppendMenuW(MF_STRING | (AfxGetAppSettings().bMediaBrowserPlaySiblings ? MF_CHECKED : 0), 5, BrowserText(IDS_MB_SIBLINGS));
 	if (root) {
 		menu.AppendMenuW(MF_SEPARATOR);
 		menu.AppendMenuW(MF_STRING, 6, BrowserText(IDS_MB_ROOT_NAME));
@@ -377,12 +440,11 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 	if (node) menu.AppendMenuW(MF_STRING, 15, BrowserText(IDS_MB_EXPLORER));
 	if (video) {
 		menu.AppendMenuW(MF_SEPARATOR);
-		menu.AppendMenuW(MF_STRING, 16, BrowserText(IDS_MB_RENAME));
+		if (!search) menu.AppendMenuW(MF_STRING, 16, BrowserText(IDS_MB_RENAME));
 		menu.AppendMenuW(MF_STRING, 17, BrowserText(IDS_MB_RECYCLE));
 		menu.AppendMenuW(MF_STRING, 18, BrowserText(IDS_MB_RECYCLE_NEXT));
 	}
-	CMenu options;
-	options.CreatePopupMenu();
+	if (video) options.AppendMenuW(MF_SEPARATOR);
 	const auto& settings = AfxGetAppSettings();
 	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserFollowPlayback ? MF_CHECKED : 0), 19, BrowserText(IDS_MB_FOLLOW));
 	options.AppendMenuW(MF_STRING | (settings.bMediaBrowserAnimate ? MF_CHECKED : 0), 20, BrowserText(IDS_MB_ANIMATE));
@@ -394,15 +456,24 @@ void CMediaBrowserWnd::OnContextMenu(CWnd*, CPoint point)
 	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 0 ? MF_CHECKED : 0), 24, BrowserText(IDS_MB_SORT_NAME));
 	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 1 ? MF_CHECKED : 0), 25, BrowserText(IDS_MB_SORT_MODIFIED));
 	sorting.AppendMenuW(MF_STRING | (settings.iMediaBrowserSort == 2 ? MF_CHECKED : 0), 26, BrowserText(IDS_MB_SORT_SIZE));
+	menu.AppendMenuW(MF_SEPARATOR);
 	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(sorting.Detach()), BrowserText(IDS_MB_SORT));
 	menu.AppendMenuW(MF_POPUP, reinterpret_cast<UINT_PTR>(options.Detach()), BrowserText(IDS_MB_SETTINGS));
 	m_menuActive = true;
-	m_host->SetColorMenu(menu);
-	const UINT cmd = menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD, point.x, point.y, this);
+	// The drawer owns this popup. The frame's dark-menu helper switches
+	// every item to owner-draw, but only the frame handles menu metrics
+	// and painting. Keep native text items, including all submenus.
+	UINT cmd = menu.TrackPopupMenu(TPM_LEFTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, this);
 	if (session.expired()) return;
 	m_menuActive = false;
+	// A modal menu can outlive its original row. Resolve the same node
+	// again, never a different file now displayed at the same location.
+	if (node && ItemById(targetId) != item) cmd = 0;
 	switch (cmd) {
-		case 1: BrowseForRoot(); break;
+		case 1:
+			if (m_filterActive) m_search.SetWindowTextW(L"");
+			BrowseForRoot();
+			break;
 		case 2: RefreshTree(); break;
 		case 3: RefreshTree(true); break;
 		case 4: LocateCurrent(); break;

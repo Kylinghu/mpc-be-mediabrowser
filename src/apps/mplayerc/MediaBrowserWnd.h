@@ -32,7 +32,7 @@ class CMainFrame;
 
 // CMediaBrowserWnd
 //
-// Step 1 floating drawer: an owned WS_POPUP window anchored to the right edge of
+// Native floating drawer: an owned WS_POPUP window anchored to the right edge of
 // the video view. It never participates in MFC docking, never resizes the video
 // canvas and never touches the render pipeline. Show/hide is driven by the host
 // frame's mouse stream (edge trigger) and by one-shot deadline-checked timers.
@@ -65,7 +65,6 @@ private:
 	static constexpr UINT MOTION_TICK_MS = 10;
 	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
-	static constexpr int    HEADER_DIP = 38;     // top bar height
 	static constexpr int    MIN_WIDTH_DIP = 220;
 	static constexpr int    MAX_WIDTH_DIP = 600;
 
@@ -98,7 +97,20 @@ private:
 	CEdit m_search;
 	CListBox m_searchResults;
 	CBrush m_searchBrush;
-	CImageList m_icons;
+	CBrush m_bodyBrush;
+	CToolTipCtrl m_tips;
+	struct Palette {
+		COLORREF background, foreground, muted, divider, field, hover, selected, accent, active;
+	} m_colors{};
+	CFont m_titleFont, m_strongFont, m_metaFont;
+	HTREEITEM m_hotTreeItem = nullptr;
+	int m_hotResult = -1;
+	enum class Glyph { Add, Refresh, Locate, Pin, Close, Search, Sort, Video, Folder, Playing, Clock, Right, Down };
+	void DrawGlyph(CDC& dc, Glyph icon, CPoint center, COLORREF color);
+	void DrawMediaRow(CDC& dc, CRect row, HTREEITEM item, int textLeft, bool selected, bool hot, bool result);
+	void UpdateRowHover(HWND hwnd, const CPoint* pt);
+	void ShowSortMenu();
+	int HitTool(CPoint point) const;
 	bool m_searchDirty = false;
 	bool m_filterActive = false;
 	std::vector<uint64_t> m_searchIds;
@@ -183,13 +195,13 @@ private:
 	CRect r_Locate = { 0, 0, 0, 0 };
 	CRect r_Pin = { 0, 0, 0, 0 };
 	CRect r_Close = { 0, 0, 0, 0 };
+	CRect r_Title{}, r_Field{}, r_Edit{}, r_Clear{}, r_Sort{}, r_Body{};
 
 	int CalcDisplayWidth() const;                // unified width clamp (pixels)
 	void CalcTopBarRects();
 	void LayoutChildren();
 	void ScheduleFilter();
 	void ApplyFilter();
-	void InitTreeIcons();
 
 	void StartOneShotTimer(const UINT_PTR timerId, const DWORD delayMs);
 	bool TimerExpired(const UINT_PTR timerId) const;
@@ -304,6 +316,8 @@ protected:
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 	afx_msg void OnPaint();
 	afx_msg HBRUSH OnCtlColor(CDC* dc, CWnd* wnd, UINT type);
+	afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
+	afx_msg void OnMeasureItem(int id, LPMEASUREITEMSTRUCT item);
 	afx_msg void OnSearchChange();
 	afx_msg void OnSearchPlay();
 	afx_msg void OnTreeCustomDraw(NMHDR* pNMHDR, LRESULT* pResult);

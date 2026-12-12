@@ -46,7 +46,6 @@ public:
 	virtual int ScaleSystemToMonitorY(int value) const = 0;
 	virtual int GetDPIX() const = 0;
 	virtual void SetFocus() = 0;
-	virtual void SetColorMenu(CMenu& menu) = 0;
 	virtual bool IsMediaLoaded() const = 0;
 	virtual bool IsMediaClosed() const = 0;
 	virtual bool IsMediaBusy() const = 0;

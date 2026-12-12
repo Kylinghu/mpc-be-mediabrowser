@@ -45,8 +45,7 @@ namespace {
 	class RecycleSink final : public IFileOperationProgressSink {
 		LONG refs = 1;
 	public:
-		HRESULT itemResult = E_FAIL;
-		bool recycled = false;
+		MediaBrowserFileOps::RecycleStatus status;
 		STDMETHODIMP QueryInterface(REFIID iid, void** object) override {
 			if (!object) return E_POINTER;
 			*object = nullptr;
@@ -64,7 +63,7 @@ namespace {
 			return count;
 		}
 		STDMETHODIMP StartOperations() override { return S_OK; }
-		STDMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+		STDMETHODIMP FinishOperations(HRESULT hr) override { status.finish = hr; return S_OK; }
 		STDMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return E_ACCESSDENIED; }
 		STDMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
 		STDMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return E_ACCESSDENIED; }
@@ -72,11 +71,13 @@ namespace {
 		STDMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return E_ACCESSDENIED; }
 		STDMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
 		STDMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override {
-			return (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) ? S_OK : E_ACCESSDENIED;
+			if (!(flags & TSF_DELETE_RECYCLE_IF_POSSIBLE))
+				status.preflight = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+			return status.preflight;
 		}
 		STDMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT hr, IShellItem* newItem) override {
-			itemResult = hr;
-			recycled = SUCCEEDED(hr) && newItem != nullptr;
+			status.item = hr;
+			status.inBin = newItem != nullptr;
 			return S_OK;
 		}
 		STDMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return E_ACCESSDENIED; }
@@ -132,21 +133,17 @@ MediaBrowserFileOps::Result MediaBrowserFileOps::RecycleVideo(HWND owner, const 
 	// No NOCONFIRMATION, no DeleteFile fallback. If the shell cannot honor
 	// recycling, the operation must fail or be cancelled.
 	hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING
-		| FOF_NOERRORUI | FOFX_EARLYFAILURE);
+		| FOF_NO_CONNECTED_ELEMENTS | FOF_NOERRORUI | FOFX_EARLYFAILURE);
 	if (FAILED(hr)) return {hr, false};
 	CComPtr<IFileOperationProgressSink> sink;
-	auto* status = new RecycleSink();
-	sink.Attach(status);
+	auto* receipt = new RecycleSink();
+	sink.Attach(receipt);
 	hr = op->DeleteItem(item, sink);
 	if (FAILED(hr)) return {hr, false};
 	hr = op->PerformOperations();
 	BOOL aborted = FALSE;
 	const HRESULT abortHr = op->GetAnyOperationsAborted(&aborted);
-	if (aborted) return {HRESULT_FROM_WIN32(ERROR_CANCELLED), true};
-	if (FAILED(hr)) return {hr, false};
-	if (FAILED(abortHr)) return {abortHr, false};
-	if (FAILED(status->itemResult)) return {status->itemResult, false};
-	return {status->recycled ? S_OK : E_FAIL, false};
+	return receipt->status.Resolve(hr, abortHr, aborted != FALSE);
 }
 
 bool MediaBrowserFileOps::ValidRename(const CStringW& path, const CStringW& newName)

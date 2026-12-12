@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Windows x64 regression: the drawer's dark-theme context menu must not be blank.
+
+Run beside gui_step1_check.py in a built checkout, with other MPC-BE instances
+closed. Default: inspect and dismiss the native menu with targeted messages;
+verify selection through Delete + cancel. --click-fixture enables actual mouse
+input in the temporary player. --light tests
+the other theme. --recycle-fixture explicitly adds a locked-file refusal and
+a playing-file recycle on temporary synthetic AVIs only. Do not approve any
+permanent-delete prompt. No Windows Shell prompt is auto-accepted.
+"""
+import argparse
+import ctypes as c
+from ctypes import wintypes as w
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+import gui_step1_check as g
+
+u = g.user32
+u.GetMenuItemCount.argtypes = [w.HMENU]
+u.GetMenuItemID.argtypes = [w.HMENU, c.c_int]
+u.GetMenuItemID.restype = w.UINT
+u.GetMenuState.argtypes = [w.HMENU, w.UINT, w.UINT]
+u.GetMenuState.restype = w.UINT
+u.GetMenuStringW.argtypes = [w.HMENU, w.UINT, w.LPWSTR, c.c_int, w.UINT]
+u.GetMenuItemRect.argtypes = [w.HWND, w.HMENU, w.UINT, c.POINTER(w.RECT)]
+u.WindowFromPoint.argtypes = [w.POINT]
+u.WindowFromPoint.restype = w.HWND
+u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+MN_GETHMENU, WM_CANCELMODE, WM_GETTEXT = 0x01E1, 0x001F, 0x000D
+TVM_GETITEMHEIGHT, LB_GETITEMHEIGHT, LB_GETCOUNT = 0x111C, 0x01A1, 0x018B
+MF_OWNERDRAW, MF_DISABLED, MF_GRAYED = 0x100, 2, 1
+IDYES, IDNO, IDOK = 6, 7, 1
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def wait(fn, label, timeout=6):
+    stop = time.monotonic() + timeout
+    while time.monotonic() < stop:
+        value = fn()
+        if value:
+            return value
+        time.sleep(.04)
+    raise RuntimeError("Timeout: " + label)
+
+
+def windows(cls, pid=None):
+    hits = []
+    def visit(h, _):
+        owner = w.DWORD()
+        u.GetWindowThreadProcessId(h, c.byref(owner))
+        buf = c.create_unicode_buffer(128)
+        u.GetClassNameW(h, buf, len(buf))
+        if buf.value == cls and (pid is None or (pid == owner.value and u.IsWindowVisible(h))):
+            hits.append(h)
+        return True
+    g.enum_windows(visit)
+    return hits
+
+
+# Default mode uses messages addressed only to controls in the temporary
+# player. Physical input is opt-in; refuse mismatched targets or cursor drift.
+class MouseInput(c.Structure):
+    _fields_ = [("dx", w.LONG), ("dy", w.LONG), ("data", w.DWORD),
+                ("flags", w.DWORD), ("time", w.DWORD), ("extra", c.c_size_t)]
+
+
+class Input(c.Structure):
+    # INPUT's mouse member is the largest member of its union on Windows x64.
+    _fields_ = [("type", w.DWORD), ("mi", MouseInput)]
+
+
+u.SendInput.argtypes = [w.UINT, c.POINTER(Input), c.c_int]
+u.SendInput.restype = w.UINT
+u.GetForegroundWindow.restype = w.HWND
+u.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+u.GetCursorPos.argtypes = [c.POINTER(w.POINT)]
+u.GetAsyncKeyState.restype = c.c_short
+
+
+def owned(hwnd, pid):
+    actual = w.DWORD()
+    return bool(hwnd and u.GetWindowThreadProcessId(hwnd, c.byref(actual)) and actual.value == pid)
+
+
+def click(pid, hwnd, x, y, right=False):
+    require(owned(hwnd, pid) and u.WindowFromPoint(w.POINT(x, y)) == hwnd,
+            "Original test target is no longer visible")
+    require(u.SetCursorPos(x, y), "Cannot place pointer")
+    time.sleep(.08)
+    vx, vy, width, height = (u.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+    require(vx <= x < vx + width and vy <= y < vy + height and width <= 65536 and height <= 65536,
+            "Unexpected virtual desktop coordinates")
+    dx = ((x - vx) * 65536 + 32768) // width
+    dy = ((y - vy) * 65536 + 32768) // height
+    events = (Input * 3)(Input(0, MouseInput(dx, dy, 0, 0xC001, 0, 0)),
+                         Input(0, MouseInput(0, 0, 0, 8 if right else 2, 0, 0)),
+                         Input(0, MouseInput(0, 0, 0, 16 if right else 4, 0, 0)))
+    point = w.POINT()
+    require(owned(u.GetForegroundWindow(), pid) and owned(hwnd, pid)
+            and not any(u.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18))
+            and u.GetCursorPos(c.byref(point)) and (point.x, point.y) == (x, y)
+            and u.WindowFromPoint(point) == hwnd, "Pointer or foreground changed; abort")
+    require(u.SendInput(3, events, c.sizeof(Input)) == 3, "Input refused by Windows")
+
+
+def menu(pid, drawer, control, row, command=None, *, interactive=False):
+    # The two AVIs are both visible at launch. Hit near the right edge,
+    # outside the label, not just the icon or filename.
+    a, b, r, bottom = g.client_rect_screen(control)
+    height = u.SendMessageW(control, TVM_GETITEMHEIGHT if control == g.find_tree(drawer)
+                            else LB_GETITEMHEIGHT, 0, 0)
+    y = b + row * height + height // 2
+    require(height > 0 and y < bottom, "Fixture row not visible")
+    if interactive:
+        click(pid, control, r - 18, y, True)
+    else:
+        # Exercise our native right-button route without touching the system
+        # pointer. The popup is inspected and dismissed, never clicked.
+        require(owned(control, pid), "Unexpected control owner")
+        lp = ((y - b) << 16) | ((r - 18 - a) & 0xFFFF)
+        require(u.PostMessageW(control, 0x0204, 2, lp) and u.PostMessageW(control, 0x0205, 0, lp),
+                "Cannot post right button messages")
+    popup = wait(lambda: windows("#32768", pid), "native context menu")[0]
+    handle = wait(lambda: u.SendMessageW(popup, MN_GETHMENU, 0, 0), "menu handle")
+    time.sleep(.18)
+    positions = {u.GetMenuItemID(handle, i): i for i in range(u.GetMenuItemCount(handle))}
+    rects = {}
+    for item in (10, 17, 18):
+        require(item in positions, f"Action {item} missing")
+        label = c.create_unicode_buffer(256)
+        flags = u.GetMenuState(handle, item, 0)
+        u.GetMenuStringW(handle, item, label, len(label), 0)
+        require(label.value.strip() and not flags & (MF_OWNERDRAW | MF_DISABLED | MF_GRAYED),
+                f"Action {item}: blank, owner-drawn or disabled")
+        rect = w.RECT()
+        require(u.GetMenuItemRect(None, handle, positions[item], c.byref(rect)), "No menu bounds")
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        require(width >= 100 and height >= 14, f"Action {item} too small: {width}x{height}")
+        print(f"PASS native action {item}: {label.value} ({width}x{height})")
+        rects[item] = rect
+    if command is None or not interactive:
+        require(owned(drawer, pid), "Unexpected popup owner")
+        u.SendMessageW(drawer, WM_CANCELMODE, 0, 0)
+    else:
+        rr = rects[command]
+        click(pid, popup, (rr.left + rr.right) // 2, (rr.top + rr.bottom) // 2)
+    wait(lambda: not windows("#32768", pid), "context menu closes")
+    if command is not None and not interactive:
+        # Verify the selection chosen by right-click via the same confirmation
+        # used by Delete. The caller checks the exact test path and answers No.
+        require(command == 17 and owned(control, pid) and u.PostMessageW(control, g.WM_KEYDOWN, g.VK_DELETE, 0),
+                "Cannot verify selected test item")
+
+
+def answer(pid, target, button):
+    def find():
+        for h in windows("#32770", pid):
+            title = c.create_unicode_buffer(128)
+            u.GetWindowTextW(h, title, len(title))
+            if title.value not in ("Media Browser", "媒体浏览器") or not u.GetDlgItem(h, button):
+                continue
+            match = []
+            def child(k, _):
+                buf = c.create_unicode_buffer(2048)
+                u.SendMessageW(k, WM_GETTEXT, len(buf), c.addressof(buf))
+                match.append(str(target) in buf.value.splitlines())
+                return True
+            g.enum_children(h, child)
+            if any(match):
+                return h
+        return None
+    dialog = wait(find, "MPC-BE prompt for " + target.name)
+    if button == IDYES:
+        require(target.is_file() and not target.is_symlink() and u.GetDlgItem(dialog, IDNO),
+                "Refusing an unexpected confirmation")
+    u.PostMessageW(dialog, g.WM_COMMAND, button, u.GetDlgItem(dialog, button))
+    wait(lambda: not u.IsWindow(dialog), "dialog dismisses")
+
+
+def check(proc, media, recycle, interactive):
+    pid = proc.pid
+    main = wait(lambda: g.get_main_frame(pid), "player startup", 20)
+    u.MoveWindow(main, 50, 50, 910, 590, True)
+    u.SetForegroundWindow(main)
+    drawer = wait(lambda: g.find_drawer(main), "drawer")
+    g.post_command(main, g.ID_TOGGLE)
+    require(g.wait_visible(drawer, 3), "drawer did not open")
+    tree = g.find_tree(drawer)
+    root = wait(lambda: g.tree_children(tree), "root")[0]
+    first, second = media / "A.avi", media / "B.avi"
+    def node(file):
+        return g.child_named(tree, root, file.name)
+    wait(lambda: node(first) and node(second), "two synthetic AVIs")
+    menu(pid, drawer, tree, 1, interactive=interactive)
+    require(not windows("#32770", pid) and first.exists() and second.exists(), "dismiss changed files")
+    menu(pid, drawer, tree, 1, 17, interactive=interactive)
+    answer(pid, first, IDNO)
+    edit, results = u.GetDlgItem(drawer, 2), u.GetDlgItem(drawer, 3)
+    def search(s):
+        buf = c.create_unicode_buffer(s)
+        u.SendMessageW(edit, g.WM_SETTEXT, 0, c.addressof(buf))
+    search("B.avi")
+    wait(lambda: u.IsWindowVisible(results) and u.SendMessageW(results, LB_GETCOUNT, 0, 0) == 1, "filter")
+    menu(pid, drawer, results, 0, 17, interactive=interactive)
+    answer(pid, second, IDNO)
+    search("")
+    require(first.exists() and second.exists() and node(first) and node(second), "cancel changed tree or files")
+    print("PASS dismiss, correct tree and search targets, and cancel")
+    if not recycle:
+        return
+    # Python's regular Windows file open omits FILE_SHARE_DELETE.
+    with second.open("rb"):
+        menu(pid, drawer, tree, 2, 17, interactive=interactive)
+        answer(pid, second, IDYES)
+        answer(pid, second, IDOK)
+    require(second.exists() and node(second), "locked file lost")
+    print("PASS error dialog seen and locked fixture retained")
+    u.SendMessageW(tree, g.TVM_SELECTITEM, g.TVGN_CARET, node(first))
+    u.PostMessageW(tree, g.WM_KEYDOWN, g.VK_RETURN, 0)
+    def playing(file):
+        item = node(file)
+        return item and u.SendMessageW(tree, g.TVM_GETITEMSTATE, item, g.TVIS_BOLD) & g.TVIS_BOLD
+    wait(lambda: playing(first), "first starts playing", 12)
+    menu(pid, drawer, tree, 1, 18, interactive=interactive)
+    answer(pid, first, IDYES)
+    wait(lambda: not first.exists() and not node(first) and playing(second), "recycle and play next", 20)
+    require(second.exists() and (media / "A.en.srt").exists(), "unrelated video or subtitle changed")
+    print("PASS recycle-and-next: source removed, tree refreshed, next item highlighted")
+    print(f"Check {first} in the Windows Recycle Bin; this script never empties it.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--light", action="store_true")
+    parser.add_argument("--click-fixture", action="store_true", help="Exercise physical mouse clicks on the temporary player")
+    parser.add_argument("--recycle-fixture", action="store_true", help="Also move the synthetic A.avi to the Recycle Bin; implies --click-fixture")
+    args = parser.parse_args()
+    require(c.sizeof(c.c_void_p) == 8 and c.sizeof(Input) == 40, "Use x64 Python on Windows")
+    require(not windows("MPC-BE"), "Close all running MPC-BE instances")
+    build = Path(__file__).resolve().parents[2] / "_bin" / "mpc-be_x64"
+    with tempfile.TemporaryDirectory(prefix="mpc-menu-") as temp:
+        tmp = Path(temp)
+        # Copy binaries only, never the real profile or playlists.
+        for pattern in ("mpc-be64.exe", "*.dll", "*.ax", "Lang/*.dll"):
+            for src in build.glob(pattern):
+                out = tmp / src.relative_to(build)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, out)
+        media = tmp / "media"
+        media.mkdir()
+        for stem in ("A", "B"):
+            g.write_test_avi(media / (stem + ".avi"))
+        (media / "A.en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
+        (tmp / "mpc-be64.ini").write_text(
+            f"[Theme]\nUseDarkTheme={int(not args.light)}\nDarkMenu=1\n"
+            "[Settings]\nMediaBrowserEnabled=1\nMediaBrowserPinned=1\nMediaBrowserHover=0\n"
+            f"MediaBrowserRootCount=1\nMediaBrowserRoot0={media}\n", encoding="utf-8")
+        proc = subprocess.Popen([str(tmp / "mpc-be64.exe"), "/new"], cwd=tmp)
+        try:
+            check(proc, media, args.recycle_fixture, args.click_fixture or args.recycle_fixture)
+        finally:
+            frame = g.get_main_frame(proc.pid)
+            if frame:
+                u.PostMessageW(frame, g.WM_CLOSE, 0, 0)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+if __name__ == "__main__":
+    main()

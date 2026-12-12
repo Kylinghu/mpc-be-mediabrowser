@@ -46,10 +46,6 @@ HTREEITEM CMediaBrowserWnd::InsertNode(const CStringW& name, const CStringW& pat
 {
 	const auto item = m_tree.InsertItem(name, parent, after);
 	if (!item) return nullptr;
-	if (m_icons.GetSafeHandle()) {
-		const int image = kind == NodeKind::Video ? 1 : 0;
-		m_tree.SetItemImage(item, image, image);
-	}
 	Node node;
 	node.id = ++m_nextNode;
 	node.path = path;
@@ -326,6 +322,7 @@ void CMediaBrowserWnd::OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult)
 void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	auto* notification = reinterpret_cast<NMTREEVIEW*>(pNMHDR);
+	if (m_hotTreeItem == notification->itemOld.hItem) m_hotTreeItem = nullptr;
 	const auto it = m_nodes.find(notification->itemOld.hItem);
 	if (it != m_nodes.end()) {
 		const auto id = it->second.id;
@@ -383,7 +380,16 @@ void CMediaBrowserWnd::RefreshTree(bool all, bool force)
 {
 	if (!IsDrawerVisible()) return;
 	if (!all) {
-		auto selected = m_tree.GetSelectedItem();
+		// F5 follows the visible surface, not the previous tree selection
+		// hidden behind the search results. A stale row must not retarget.
+		HTREEITEM selected = nullptr;
+		if (m_filterActive) {
+			const int index = m_searchResults.GetCurSel();
+			if (index >= 0 && static_cast<size_t>(index) < m_searchIds.size())
+				selected = ItemById(m_searchIds[index]);
+		} else {
+			selected = m_tree.GetSelectedItem();
+		}
 		auto it = m_nodes.find(selected);
 		if (it == m_nodes.end() || it->second.kind == NodeKind::Video) selected = selected ? m_tree.GetParentItem(selected) : nullptr;
 		if (selected && m_nodes.count(selected)) {
@@ -408,6 +414,7 @@ void CMediaBrowserWnd::SetSortMode(int sort)
 	auto& settings = AfxGetAppSettings();
 	if (settings.iMediaBrowserSort == sort) return;
 	settings.iMediaBrowserSort = sort;
+	InvalidateRect(r_Sort, FALSE);
 	settings.SaveMediaBrowserRoots();
 	m_playIntent.reset();
 	m_scanResults.clear();
@@ -609,6 +616,9 @@ void CMediaBrowserWnd::UpdateHighlight()
 		}
 	}
 	m_highlightDirty = false;
+	m_tree.Invalidate(FALSE);
+	m_searchResults.Invalidate(FALSE);
+	InvalidateRect(r_Locate, FALSE);
 }
 
 void CMediaBrowserWnd::LocateCurrent()
@@ -779,6 +789,7 @@ void CMediaBrowserWnd::RefreshHistory()
 		m_historyPositions.emplace(path.GetString(), entry.Position);
 	}
 	m_tree.Invalidate(FALSE);
+	m_searchResults.Invalidate(FALSE);
 }
 
 void CMediaBrowserWnd::UpdateWatch()
