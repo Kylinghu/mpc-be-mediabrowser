@@ -1925,6 +1925,11 @@ LRESULT CMainFrame::OnMediaBrowserForceHide(WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
+void CMainFrame::OnViewMouseLeave()
+{
+	m_wndMediaBrowser.OnHostMouseLeave();
+}
+
 
 void CMainFrame::CreateOSDBar()
 {

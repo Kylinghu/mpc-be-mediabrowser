@@ -542,7 +542,7 @@ void CMediaBrowserWnd::OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult)
 		name.Trim();
 		auto& s = AfxGetAppSettings();
 		for (auto& root : s.mediaBrowserRoots) if (!name.IsEmpty() && root.first.CompareNoCase(it->second.path) == 0) {
-			root.second = notification->item.pszText;
+			root.second = name;
 			*pResult = TRUE; // let the native edit control commit the label
 			s.SaveMediaBrowserRoots();
 			break;
@@ -702,12 +702,19 @@ void CMediaBrowserWnd::SaveBrowseState()
 		return a.CompareNoCase(b) < 0;
 	});
 	auto& profile = AfxGetProfile();
+	int previousCount = 0;
+	profile.ReadInt(IDS_R_SETTINGS, L"MediaBrowserExpandedCount", previousCount, 0, 64);
 	const int count = static_cast<int>(std::min<size_t>(expanded.size(), 64));
 	profile.WriteInt(IDS_R_SETTINGS, L"MediaBrowserExpandedCount", count);
 	for (int i = 0; i < count; ++i) {
 		CStringW key;
 		key.Format(L"MediaBrowserExpanded%d", i);
 		profile.WriteString(IDS_R_SETTINGS, key, expanded[i]);
+	}
+	for (int i = count; i < previousCount; ++i) {
+		CStringW key;
+		key.Format(L"MediaBrowserExpanded%d", i);
+		profile.DeleteValue(IDS_R_SETTINGS, key);
 	}
 	const auto selected = m_nodes.find(m_tree.GetSelectedItem());
 	const auto first = m_nodes.find(m_tree.GetFirstVisibleItem());

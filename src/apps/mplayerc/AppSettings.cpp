@@ -1622,13 +1622,23 @@ void CAppSettings::LoadSettings(bool bForce/* = false*/)
 void CAppSettings::SaveMediaBrowserRoots()
 {
 	auto& profile = AfxGetProfile();
-	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOTCOUNT, static_cast<int>(mediaBrowserRoots.size()));
-	for (size_t i = 0; i < mediaBrowserRoots.size(); ++i) {
+	int previousCount = 0;
+	profile.ReadInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOTCOUNT, previousCount, 0, 256);
+	const int newCount = static_cast<int>(mediaBrowserRoots.size());
+	profile.WriteInt(IDS_R_SETTINGS, IDS_RS_MEDIABROWSER_ROOTCOUNT, newCount);
+	for (int i = 0; i < newCount; ++i) {
 		CStringW key;
-		key.Format(L"MediaBrowserRoot%d", static_cast<int>(i));
+		key.Format(L"MediaBrowserRoot%d", i);
 		profile.WriteString(IDS_R_SETTINGS, key, mediaBrowserRoots[i].first);
-		key.Format(L"MediaBrowserRootName%d", static_cast<int>(i));
+		key.Format(L"MediaBrowserRootName%d", i);
 		profile.WriteString(IDS_R_SETTINGS, key, mediaBrowserRoots[i].second);
+	}
+	for (int i = newCount; i < previousCount; ++i) {
+		CStringW key;
+		key.Format(L"MediaBrowserRoot%d", i);
+		profile.DeleteValue(IDS_R_SETTINGS, key);
+		key.Format(L"MediaBrowserRootName%d", i);
+		profile.DeleteValue(IDS_R_SETTINGS, key);
 	}
 	// Keep legacy readers working with the first root; RootCount is authoritative.
 	strMediaBrowserRoot = mediaBrowserRoots.empty() ? CStringW() : mediaBrowserRoots.front().first;

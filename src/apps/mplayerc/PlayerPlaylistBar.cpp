@@ -32,6 +32,7 @@
 #include "FileDialogs.h"
 #include "Content.h"
 #include "PlaylistNameDlg.h"
+#include "MediaBrowserText.h"
 #include <ExtLib/ui/coolsb/coolscroll.h>
 #include "./Controls/MenuEx.h"
 #include "TorrentInfo.h"
@@ -2347,7 +2348,7 @@ bool CPlayerPlaylistBar::QueueMediaBrowserFiles(const std::vector<CStringW>& fil
 		if (tab == m_tabs.end()) {
 			tab_t browserTab;
 			browserTab.type = PL_BASIC;
-			browserTab.name = L"Media Browser";
+			browserTab.name = BrowserText(IDS_MEDIABROWSER_TITLE);
 			browserTab.mpcpl_fn = filename;
 			browserTab.id = GetNextId();
 			m_tabs.emplace_back(browserTab);

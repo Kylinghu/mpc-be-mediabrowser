@@ -716,6 +716,9 @@
     <ClInclude Include="MediaBrowserPath.h">
       <Filter>Toolbars</Filter>
     </ClInclude>
+    <ClInclude Include="MediaBrowserText.h">
+      <Filter>Toolbars</Filter>
+    </ClInclude>
     <ClInclude Include="PlayerFlyBar.h">
       <Filter>Toolbars</Filter>
     </ClInclude>

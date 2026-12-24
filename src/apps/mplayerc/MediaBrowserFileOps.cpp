@@ -165,6 +165,52 @@ namespace {
 
 	// Only exact basenames and conventional language/role qualifiers. Do
 	// not rename arbitrary prefix matches such as Episode01-extra.srt.
+	bool IsAsciiAlpha(const CStringW& value)
+	{
+		for (int i = 0; i < value.GetLength(); ++i) {
+			if (value[i] < L'a' || value[i] > L'z') return false;
+		}
+		return !value.IsEmpty();
+	}
+
+	bool IsAsciiDigits(const CStringW& value)
+	{
+		for (int i = 0; i < value.GetLength(); ++i) {
+			if (value[i] < L'0' || value[i] > L'9') return false;
+		}
+		return !value.IsEmpty();
+	}
+
+	bool IsBcp47Tag(const CStringW& token)
+	{
+		// Accept language[-script][-region] such as en, eng, zh-CN, zh-Hans,
+		// zh-Hans-CN, sr-Latn-RS, es-419.
+		std::vector<CStringW> parts;
+		int pos = 0;
+		while (pos <= token.GetLength()) {
+			int dash = token.Find(L'-', pos);
+			if (dash < 0) dash = token.GetLength();
+			const CStringW part = token.Mid(pos, dash - pos);
+			if (part.IsEmpty()) return false;
+			parts.push_back(part);
+			pos = dash + 1;
+		}
+		if (parts.empty() || parts.size() > 3) return false;
+		if (parts[0].GetLength() < 2 || parts[0].GetLength() > 3 || !IsAsciiAlpha(parts[0])) return false;
+		if (parts.size() == 1) return true;
+		if (parts.size() == 2) {
+			const auto& second = parts[1];
+			if ((second.GetLength() == 2 || second.GetLength() == 4) && IsAsciiAlpha(second)) return true;
+			if (second.GetLength() == 3 && IsAsciiDigits(second)) return true;
+			return false;
+		}
+		const auto& script = parts[1];
+		const auto& region = parts[2];
+		return script.GetLength() == 4 && IsAsciiAlpha(script)
+			&& ((region.GetLength() == 2 && IsAsciiAlpha(region))
+				|| (region.GetLength() == 3 && IsAsciiDigits(region)));
+	}
+
 	bool SubtitleQualifier(CStringW suffix)
 	{
 		if (suffix.IsEmpty()) return true;
@@ -181,22 +227,12 @@ namespace {
 			token.MakeLower();
 			if (token.IsEmpty()) return false;
 			if (token == L"forced" || token == L"default" || token == L"sdh" || token == L"hi"
-					|| token == L"cc" || token == L"chs" || token == L"cht") {
+					|| token == L"cc" || token == L"chs" || token == L"cht"
+					|| token == L"sc" || token == L"tc" || token == L"gb" || token == L"big5") {
 				start = end + 1;
 				continue;
 			}
-			// BCP-47-style language plus optional region/script (en, zh-CN,
-			// zh-Hans, eng). Delimiters and length are intentionally narrow.
-			const int dash = token.Find(L'-');
-			const auto lang = dash < 0 ? token : token.Left(dash);
-			if (lang.GetLength() < 2 || lang.GetLength() > 3) return false;
-			for (int i = 0; i < lang.GetLength(); ++i) if (lang[i] < L'a' || lang[i] > L'z') return false;
-			if (dash >= 0) {
-				const auto region = token.Mid(dash + 1);
-				if (region.GetLength() < 2 || region.GetLength() > 4) return false;
-				for (int i = 0; i < region.GetLength(); ++i)
-					if (region[i] < L'a' || region[i] > L'z') return false;
-			}
+			if (!IsBcp47Tag(token)) return false;
 			start = end + 1;
 		}
 		return true;

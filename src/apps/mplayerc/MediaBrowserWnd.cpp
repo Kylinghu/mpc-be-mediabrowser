@@ -95,6 +95,7 @@ BEGIN_MESSAGE_MAP(CMediaBrowserWnd, CWnd)
 	ON_MESSAGE(WM_RENAME_READY, OnRenameReady)
 	ON_MESSAGE(WM_FILE_READY, OnFileReady)
 	ON_MESSAGE(WM_WATCH_READY, OnWatchReady)
+	ON_MESSAGE(WM_CONTEXT_READY, OnContextReady)
 	ON_WM_CONTEXTMENU()
 END_MESSAGE_MAP()
 
@@ -214,6 +215,9 @@ void CMediaBrowserWnd::OnDestroy()
 	m_selectAfterRefresh.Empty();
 	m_labelEditing = false;
 	m_menuActive = false;
+	m_hasPendingContextMenu = false;
+	m_eatNextRButtonUp = false;
+	m_pendingContextPoint = CPoint(-1, -1);
 	StopMotion();
 	DisarmTimers();
 	if (::IsWindow(m_tree.m_hWnd)) {
@@ -489,8 +493,34 @@ bool CMediaBrowserWnd::IsInTriggerBand(const CPoint& ptScreen) const
 	if (m_anchorRect.IsRectEmpty()) {
 		return false;
 	}
-	const CRect band(m_anchorRect.right - m_host->ScaleX(TRIGGER_DIP), m_anchorRect.top, m_anchorRect.right, m_anchorRect.bottom);
+	const CRect band(m_anchorRect.right - m_host->ScaleX(TRIGGER_DIP), m_anchorRect.top,
+		m_anchorRect.right + 1, m_anchorRect.bottom);
 	return band.PtInRect(ptScreen) ? true : false;
+}
+
+bool CMediaBrowserWnd::IsInTriggerGrace(const CPoint& ptScreen) const
+{
+	if (m_anchorRect.IsRectEmpty()) {
+		return false;
+	}
+	if (ptScreen.y < m_anchorRect.top || ptScreen.y >= m_anchorRect.bottom) {
+		return false;
+	}
+	const int left = m_anchorRect.right - m_host->ScaleX(TRIGGER_DIP);
+	const int right = m_anchorRect.right + m_host->ScaleX(TRIGGER_GRACE_DIP);
+	if (ptScreen.x >= left && ptScreen.x <= right) {
+		return true;
+	}
+	// When docked against a monitor's right edge, never cancel just because
+	// the cursor is clamped at the screen boundary.
+	MONITORINFO mi{ sizeof(mi) };
+	const HMONITOR mon = ::MonitorFromRect(&m_anchorRect, MONITOR_DEFAULTTONEAREST);
+	if (mon && ::GetMonitorInfoW(mon, &mi)
+			&& m_anchorRect.right >= mi.rcMonitor.right - 2
+			&& ptScreen.x >= left && ptScreen.x >= mi.rcMonitor.right - 2) {
+		return true;
+	}
+	return false;
 }
 
 bool CMediaBrowserWnd::IsCursorOverDrawer() const
@@ -549,7 +579,7 @@ void CMediaBrowserWnd::DisarmTimers()
 	m_timerDeadline = 0;
 }
 
-void CMediaBrowserWnd::RequestShow()
+void CMediaBrowserWnd::RequestShow(bool byEdgeExit)
 {
 	if (!AfxGetAppSettings().bMediaBrowserHover || m_fileOperationActive) return;
 	if (!m_host->CanShowMediaBrowser() || ::GetCapture()) {
@@ -563,6 +593,7 @@ void CMediaBrowserWnd::RequestShow()
 		return;
 	}
 
+	m_triggerByEdgeExit = byEdgeExit;
 	m_state = MBS_PENDING_SHOW;
 	StartOneShotTimer(TIMER_SHOW, SHOW_DELAY_MS);
 }
@@ -657,7 +688,9 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 
 		CPoint pt;
 		m_anchorRect = m_host->GetVideoViewRect();
-		if (!AfxGetAppSettings().bMediaBrowserHover || !GetCursorPos(&pt) || !m_host->CanShowMediaBrowser() || ::GetCapture() || !IsInTriggerBand(pt)) {
+		const bool inZone = GetCursorPos(&pt) && (m_triggerByEdgeExit ? IsInTriggerGrace(pt) : (IsInTriggerBand(pt) || IsInTriggerGrace(pt)));
+		m_triggerByEdgeExit = false;
+		if (!AfxGetAppSettings().bMediaBrowserHover || !m_host->CanShowMediaBrowser() || ::GetCapture() || !inZone) {
 			m_state = MBS_HIDDEN;
 			return;
 		}
@@ -726,7 +759,19 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 		(int)m_bSuppressAutoShowUntilLeave, (int)m_bOpenedByShortcut, (int)m_bInteractionLocked);
 
 	const bool inBand = IsInTriggerBand(cursor);
+	const bool crossedRightEdge = !m_anchorRect.IsRectEmpty()
+		&& m_hasLastHostCursor
+		&& m_lastHostCursor.x < m_anchorRect.right
+		&& cursor.x >= m_anchorRect.right - 1
+		&& cursor.y >= m_anchorRect.top && cursor.y < m_anchorRect.bottom;
 	const bool overDrawer = IsCursorOverDrawer() || (m_motionActive && m_motionOpening && PointerInOpenRect());
+
+	m_lastHostCursor = cursor;
+	m_hasLastHostCursor = true;
+	if (m_anchorRect.PtInRect(cursor)) {
+		m_lastInViewCursor = cursor;
+		m_hasLastInViewCursor = true;
+	}
 
 	if (m_bSuppressAutoShowUntilLeave) {
 		if (m_manualClosing || cursor == m_closePointer
@@ -748,15 +793,18 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 	switch (m_state) {
 		case MBS_HIDDEN:
 			if (inBand) {
-				RequestShow();
+				RequestShow(false);
+			} else if (crossedRightEdge) {
+				RequestShow(true);
 			}
 			break;
 
 		case MBS_PENDING_SHOW:
-			if (!inBand) {
-				// Left the band before confirmation: drop the request.
+			if (!inBand && !IsInTriggerGrace(cursor)) {
+				// Left the band and grace zone before confirmation: drop the request.
 				KillTimer(TIMER_SHOW);
 				m_timerDeadline = 0;
+				m_triggerByEdgeExit = false;
 				m_state = MBS_HIDDEN;
 			}
 			break;
@@ -784,6 +832,38 @@ void CMediaBrowserWnd::OnHostMouseMove(const CPoint& ptScreen)
 				m_state = MBS_VISIBLE;
 			}
 			break;
+	}
+}
+
+void CMediaBrowserWnd::OnHostMouseLeave()
+{
+	if (!::IsWindow(m_hWnd) || m_state != MBS_HIDDEN || m_bSuppressAutoShowUntilLeave) {
+		return;
+	}
+	if (!AfxGetAppSettings().bMediaBrowserHover || m_fileOperationActive || ::GetCapture()) {
+		return;
+	}
+	if (!m_host->CanShowMediaBrowser()) {
+		return;
+	}
+	CPoint cursor;
+	if (!GetCursorPos(&cursor)) {
+		return;
+	}
+	if (!m_motionActive) {
+		m_anchorRect = m_host->GetVideoViewRect();
+	}
+	if (m_anchorRect.IsRectEmpty()) {
+		return;
+	}
+	// Fast rightward swipe jumped straight past the trigger band and left the view.
+	const bool nearRightOnLastSample = m_hasLastInViewCursor
+		&& m_lastInViewCursor.x >= m_anchorRect.right - m_host->ScaleX(96)
+		&& m_lastInViewCursor.y >= m_anchorRect.top && m_lastInViewCursor.y < m_anchorRect.bottom;
+	if (nearRightOnLastSample && cursor.x >= m_anchorRect.right - 1
+			&& cursor.y >= m_anchorRect.top && cursor.y < m_anchorRect.bottom
+			&& IsInTriggerGrace(cursor)) {
+		RequestShow(true);
 	}
 }
 
@@ -935,6 +1015,30 @@ LRESULT CALLBACK CMediaBrowserWnd::TreeSubclassProc(HWND hwnd, UINT msg, WPARAM 
 		drawer->m_followSuspended = true;
 		drawer->CancelRestore();
 	}
+	if (hwnd == drawer->m_tree.m_hWnd && !drawer->m_fileOperationActive && !drawer->m_labelEditing) {
+		if (msg == WM_RBUTTONDOWN) {
+			// Pop the context menu immediately on button-down instead of waiting
+			// for SysTreeView32's release/drag-detection delay.
+			CPoint ptLocal(static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)));
+			UINT flags = 0;
+			const HTREEITEM hit = drawer->m_tree.HitTest(ptLocal, &flags);
+			if (hit && (flags & TVHT_ONITEM)) {
+				drawer->m_tree.SelectItem(hit);
+			}
+			drawer->m_tree.SetFocus();
+			CPoint ptScreen(ptLocal);
+			drawer->m_tree.ClientToScreen(&ptScreen);
+			drawer->m_pendingContextPoint = ptScreen;
+			drawer->m_hasPendingContextMenu = true;
+			drawer->m_eatNextRButtonUp = true;
+			drawer->PostMessageW(WM_CONTEXT_READY);
+			return 0;
+		}
+		if (msg == WM_RBUTTONUP && drawer->m_eatNextRButtonUp) {
+			drawer->m_eatNextRButtonUp = false;
+			return 0;
+		}
+	}
 	if (msg == WM_MOUSEMOVE || msg == WM_NCMOUSEMOVE) {
 		drawer->TrackPointer(hwnd, msg == WM_NCMOUSEMOVE);
 		MbTrace(L"tree move: over=%d", (int)drawer->IsCursorOverDrawer());
@@ -979,7 +1083,9 @@ BOOL CMediaBrowserWnd::HandleBrowserKey(MSG* pMsg)
 			m_tree.SetFocus();
 			return TRUE;
 		}
-		if (pMsg->wParam == 'F' && (::GetKeyState(VK_CONTROL) & 0x8000)) {
+		if (pMsg->wParam == 'F' && (::GetKeyState(VK_CONTROL) & 0x8000)
+				&& !(::GetKeyState(VK_SHIFT) & 0x8000)
+				&& !(::GetKeyState(VK_MENU) & 0x8000)) {
 			m_search.SetFocus();
 			m_search.SetSel(0, -1);
 			return TRUE;
@@ -1190,6 +1296,11 @@ void CMediaBrowserWnd::ResetInteraction()
 	m_motion.Reset(0.0);
 	m_revealPx = -1;
 	m_closePointer = CPoint(-1, -1);
+	m_lastHostCursor = CPoint(-1, -1);
+	m_lastInViewCursor = CPoint(-1, -1);
+	m_hasLastHostCursor = false;
+	m_hasLastInViewCursor = false;
+	m_triggerByEdgeExit = false;
 }
 
 void CMediaBrowserWnd::OnSize(UINT nType, int cx, int cy)
@@ -1244,7 +1355,7 @@ void CMediaBrowserWnd::OnPaint()
 	CFont* pOldFont = dc.SelectObject(&m_font);
 	dc.SetBkMode(TRANSPARENT);
 	dc.SetTextColor(s.bUseDarkTheme ? ThemeRGB(200, 205, 210) : ::GetSysColor(COLOR_WINDOWTEXT));
-	dc.DrawText(ResStr(IDS_MEDIABROWSER_TITLE), rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+	dc.DrawText(BrowserText(IDS_MEDIABROWSER_TITLE), rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	dc.SelectObject(pOldFont);
 
 	// Add, locate, refresh, pin and close glyphs.

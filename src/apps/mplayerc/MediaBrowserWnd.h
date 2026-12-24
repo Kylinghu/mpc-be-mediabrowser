@@ -60,10 +60,11 @@ private:
 		MBS_CLOSING,
 	};
 
-	static constexpr DWORD SHOW_DELAY_MS = 30;
+	static constexpr DWORD SHOW_DELAY_MS = 20;
 	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
-	static constexpr int    TRIGGER_DIP = 8;     // hot zone width at the view's right edge
+	static constexpr int    TRIGGER_DIP = 16;    // hot zone width at the view's right edge
+	static constexpr int    TRIGGER_GRACE_DIP = 24; // tolerance outside the right edge for fast swipes
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
 	static constexpr int    HEADER_DIP = 38;     // top bar height
 	static constexpr int    MIN_WIDTH_DIP = 220;
@@ -81,6 +82,11 @@ private:
 	bool m_bRoutingWheel = false;
 	bool m_bDraggingWidth = false;
 	CPoint m_closePointer{ -1, -1 }; // actual cursor at explicit close
+	CPoint m_lastHostCursor{ -1, -1 };
+	CPoint m_lastInViewCursor{ -1, -1 };
+	bool m_hasLastHostCursor = false;
+	bool m_hasLastInViewCursor = false;
+	bool m_triggerByEdgeExit = false;
 	bool m_manualClosing = false;
 	bool m_motionActive = false;
 	bool m_motionOpening = false;
@@ -133,6 +139,7 @@ private:
 	static constexpr UINT WM_RENAME_READY = WM_APP + 0x512;
 	static constexpr UINT WM_FILE_READY = WM_APP + 0x513;
 	static constexpr UINT WM_WATCH_READY = WM_APP + 0x514;
+	static constexpr UINT WM_CONTEXT_READY = WM_APP + 0x515;
 	CMediaBrowserModel m_model;
 	CMediaBrowserWatch m_watch;
 	std::set<uint64_t> m_watchDirty;
@@ -152,6 +159,9 @@ private:
 	bool m_openSession = false;
 	bool m_firstOpen = true;
 	bool m_menuActive = false;
+	bool m_hasPendingContextMenu = false;
+	bool m_eatNextRButtonUp = false;
+	CPoint m_pendingContextPoint{ -1, -1 };
 	bool m_labelEditing = false;
 	bool m_fileOperationActive = false;
 	bool m_closeAfterFileOperation = false;
@@ -196,11 +206,12 @@ private:
 	void DisarmTimers();
 
 	bool IsInTriggerBand(const CPoint& ptScreen) const;
+	bool IsInTriggerGrace(const CPoint& ptScreen) const;
 	bool IsCursorOverDrawer() const;
 	bool IsAutoHideFrozen() const;
 	bool IsMouseCapturedInDrawer() const;
 
-	void RequestShow();
+	void RequestShow(bool byEdgeExit = false);
 	void RequestHide();
 	void HideDrawer(bool bSuppressAutoShow = false, bool restoreFocus = true);
 	void UpdatePosition();
@@ -274,6 +285,7 @@ public:
 	// host (CMainFrame) integration points
 	bool IsDrawerVisible() const { return ::IsWindow(m_hWnd) && IsWindowVisible(); }
 	void OnHostMouseMove(const CPoint& ptScreen);
+	void OnHostMouseLeave();
 	void OnHostClick();
 	void ShowByShortcut();
 	void ToggleByUser();
@@ -329,5 +341,7 @@ protected:
 	afx_msg void OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
+	void ShowContextMenu(CPoint point, bool fromKeyboard = false);
+	afx_msg LRESULT OnContextReady(WPARAM, LPARAM);
 	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);
 };

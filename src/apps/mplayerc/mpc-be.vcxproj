@@ -273,6 +273,7 @@
     <ClInclude Include="MediaBrowserHost.h" />
     <ClInclude Include="MediaBrowserMotion.h" />
     <ClInclude Include="MediaBrowserPath.h" />
+    <ClInclude Include="MediaBrowserText.h" />
     <ClInclude Include="PlayerFlyBar.h" />
     <ClInclude Include="PlayerYouTube.h" />
     <ClInclude Include="PlayerYtDlp.h" />

@@ -55,6 +55,14 @@ jobs:
           .\\build.bat Build Packages NoWait
         shell: pwsh
 
+      - name: Run MediaBrowser portable tests
+        run: |
+          $env:PATH = "C:\MSYS\mingw\bin;$env:PATH"
+          C:\MSYS\mingw\bin\g++.exe -std=c++17 -O2 tests/mediabrowser/motion_test.cpp -o motion_test.exe
+          .\motion_test.exe
+          Remove-Item -Force motion_test.exe
+        shell: pwsh
+
       - name: Upload Installer x64
         uses: actions/upload-artifact@v7
         with:

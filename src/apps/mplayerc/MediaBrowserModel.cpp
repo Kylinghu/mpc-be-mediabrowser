@@ -225,13 +225,14 @@ CMediaBrowserModel::Result CMediaBrowserModel::Scan(const Request& request)
 		const uint64_t modified = (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
 		const uint64_t size = (uint64_t(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
 		if (folder) {
-			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-				result.entries.push_back({std::move(name), true, modified, 0});
+			result.entries.push_back({std::move(name), true, modified, 0});
 		} else {
 			const auto dot = name.rfind(L'.');
 			if (dot == std::wstring::npos) continue;
 			auto ext = name.substr(dot + 1);
-			std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+			std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) {
+				return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+			});
 			if (request.videoExtensions.count(ext))
 				result.entries.push_back({std::move(name), false, modified, size});
 		}
@@ -258,6 +259,7 @@ struct CMediaBrowserWatch::State {
 	HWND target = nullptr;
 	UINT message = 0;
 	bool stopped = false;
+	bool needsRetry = false;
 	std::vector<Directory> directories;
 	std::set<uint64_t> changes;
 	~State() { if (wake) ::CloseHandle(wake); }
@@ -293,8 +295,9 @@ void CMediaBrowserWatch::SetDirectories(std::vector<Directory> directories)
 	auto state = m_state;
 	if (!state) return;
 	std::lock_guard<std::mutex> lock(state->mutex);
-	if (state->stopped || state->directories == directories) return;
+	if (state->stopped || (state->directories == directories && !state->needsRetry)) return;
 	state->directories = std::move(directories);
+	state->needsRetry = false;
 	::SetEvent(state->wake);
 }
 
@@ -346,7 +349,8 @@ void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
 				if (path.size() < 3 || path[1] != L':' || path[2] != L'\\'
 						|| ::GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) continue;
 				HANDLE handle = ::FindFirstChangeNotificationW(MediaBrowserPath::Extended(path).c_str(), FALSE,
-					FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+					FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
+					| FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
 				if (handle != INVALID_HANDLE_VALUE) watched.emplace(directory.first, Watched{path, handle});
 			}
 			continue;
@@ -355,11 +359,14 @@ void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
 		const auto id = ids[signaled - WAIT_OBJECT_0 - 1];
 		auto it = watched.find(id);
 		if (it == watched.end()) continue;
+		bool failed = false;
 		if (!::FindNextChangeNotification(it->second.handle)) {
 			::FindCloseChangeNotification(it->second.handle);
 			watched.erase(it);
+			failed = true;
 		}
 		std::lock_guard<std::mutex> lock(state->mutex);
+		if (failed) state->needsRetry = true;
 		if (!state->stopped) {
 			const bool notify = state->changes.empty();
 			state->changes.insert(id);

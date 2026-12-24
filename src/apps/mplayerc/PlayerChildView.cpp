@@ -61,6 +61,7 @@ void CChildView::OnMouseLeave()
 	GetClientRect(r);
 	if (!r.PtInRect(p)) {
 		m_pMainFrame->StopAutoHideCursor();
+		m_pMainFrame->OnViewMouseLeave();
 	}
 
 	m_bTrackingMouseLeave = false;
