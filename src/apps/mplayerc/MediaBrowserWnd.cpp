@@ -340,8 +340,10 @@ void CMediaBrowserWnd::CalcTopBarRects()
 void CMediaBrowserWnd::LayoutChildren()
 {
 	if (::IsWindow(m_search.m_hWnd)) m_search.MoveWindow(r_Edit, TRUE);
-	if (::IsWindow(m_searchResults.m_hWnd)) m_searchResults.MoveWindow(r_Body, TRUE);
-	if (::IsWindow(m_tree.m_hWnd)) m_tree.MoveWindow(r_Body, TRUE);
+	CRect body(r_Body);
+	body.OffsetRect(m_bodyOffset, 0);
+	if (::IsWindow(m_searchResults.m_hWnd)) m_searchResults.MoveWindow(body, TRUE);
+	if (::IsWindow(m_tree.m_hWnd)) m_tree.MoveWindow(body, TRUE);
 	Invalidate(FALSE);
 }
 
@@ -409,31 +411,17 @@ void CMediaBrowserWnd::StopMotion()
 
 bool CMediaBrowserWnd::ApplyMotionFrame()
 {
-	// Move the full-size popup; clip its visible portion to the video view.
-	// Native child controls retain their size throughout the transition.
-	const int width = m_motionRect.Width();
-	if (width <= 0 || m_motionRect.Height() <= 0) return false;
-	const double p = std::clamp(m_motion.position, 0.0, 1.0);
-	const int reveal = std::clamp(static_cast<int>(width * p + 0.5), 1, width);
-	if (reveal == m_revealPx) return true;
-	const int x = m_motionRect.right - reveal;
-	const UINT flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-	auto clip = [&]() {
-		HRGN region = ::CreateRectRgn(0, 0, reveal, m_motionRect.Height());
-		if (!region) return false;
-		if (!::SetWindowRgn(m_hWnd, region, TRUE)) {
-			::DeleteObject(region);
-			return false;
-		}
-		return true;
-	};
-	// Shrink before moving right; move left before enlarging.
-	if (m_revealPx < 0 || reveal < m_revealPx) {
-		if (!clip() || !SetWindowPos(nullptr, x, m_motionRect.top, 0, 0, flags)) return false;
-	} else {
-		if (!SetWindowPos(nullptr, x, m_motionRect.top, 0, 0, flags) || !clip()) return false;
-	}
-	m_revealPx = reveal;
+	// The popup, its hit area and its header stay at their final coordinates.
+	// Windows clips the moving child to its parent. Never move or reshape the
+	// top-level window on a motion tick.
+	if (r_Body.IsRectEmpty()) return false;
+	const double phase = std::clamp(m_motion.position, 0.0, 1.0);
+	const int offset = static_cast<int>((1.0 - phase) * r_Body.Width() + 0.5);
+	if (offset == m_bodyOffset) return true;
+	CWnd* body = m_filterActive ? static_cast<CWnd*>(&m_searchResults) : static_cast<CWnd*>(&m_tree);
+	if (!body->SetWindowPos(nullptr, r_Body.left + offset, r_Body.top, 0, 0,
+			SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)) return false;
+	m_bodyOffset = offset;
 	return true;
 }
 
@@ -441,7 +429,6 @@ void CMediaBrowserWnd::FinishMotion()
 {
 	const bool opening = m_motionOpening;
 	StopMotion();
-	m_revealPx = -1;
 	if (!opening) {
 		HideDrawer(m_manualClosing);
 		return;
@@ -455,7 +442,10 @@ void CMediaBrowserWnd::FinishMotion()
 		SetWindowPos(nullptr, target.left, target.top, target.Width(), target.Height(),
 			SWP_NOZORDER | SWP_NOACTIVATE);
 	}
-	::SetWindowRgn(m_hWnd, nullptr, TRUE);
+	if (m_bodyOffset) {
+		m_bodyOffset = 0;
+		LayoutChildren();
+	}
 	if (!IsWindowVisible()) ShowWindow(SW_SHOWNOACTIVATE);
 	TrackCurrentPointer();
 	OnDrawerOpened();
@@ -480,11 +470,9 @@ void CMediaBrowserWnd::StartMotion(bool opening)
 		UpdatePosition(); // full-size layout once, while hidden
 		m_motionRect = OpenRect();
 		m_motion.Reset(IsDrawerVisible() ? 1.0 : 0.0);
-		m_revealPx = -1;
 	} else {
 		m_motionRect = OpenRect();
 		m_motion.Reset(1.0);
-		m_revealPx = -1;
 	}
 	DisarmTimers();
 	m_motionOpening = opening;
@@ -497,7 +485,10 @@ void CMediaBrowserWnd::StartMotion(bool opening)
 		FinishMotion();
 		return;
 	}
-	if (opening && !IsWindowVisible()) ShowWindow(SW_SHOWNOACTIVATE);
+	if (opening) {
+		if (!IsWindowVisible()) ShowWindow(SW_SHOWNOACTIVATE);
+		BeginBrowseSession(); // overlap the first async scan with the slide
+	}
 	m_motionTime = std::chrono::steady_clock::now();
 	if (!SetTimer(TIMER_MOTION, MOTION_TICK_MS, nullptr)) FinishMotion();
 }
@@ -644,7 +635,6 @@ void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 
 	m_state = MBS_HIDDEN;
 	m_motion.Reset(0.0);
-	m_revealPx = -1;
 	m_manualClosing = false;
 	m_bOpenedByShortcut = false;
 	m_bDraggingWidth = false;
@@ -654,7 +644,10 @@ void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
 			::ReleaseCapture();
 		}
 		if (IsWindowVisible()) ShowWindow(SW_HIDE);
-		::SetWindowRgn(m_hWnd, nullptr, FALSE);
+		if (m_bodyOffset) {
+			m_bodyOffset = 0;
+			LayoutChildren();
+		}
 	}
 
 	const HWND foreground = ::GetForegroundWindow();
@@ -739,6 +732,13 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 			return;
 		}
 
+		// The same small overshoot that was allowed to open the drawer must
+		// not immediately close it. Outside the view there may be no more
+		// mouse messages, so recheck only while the cursor is in this strip.
+		if (!IsPointerBusy() && m_host->CanShowMediaBrowser() && RevealDelayAt(pt, true)) {
+			StartOneShotTimer(TIMER_HIDE, HIDE_DELAY_MS);
+			return;
+		}
 		StartMotion(false);
 		return;
 	}
@@ -833,7 +833,14 @@ void CMediaBrowserWnd::OnHostMouseLeave(const CPoint& lastInView)
 {
 	// A fast swipe can skip the entire band between WM_MOUSEMOVE samples.
 	// Use the view's last real sample, not stale posted frame messages.
-	if (!::IsWindow(m_hWnd) || m_state != MBS_HIDDEN || m_bSuppressAutoShowUntilLeave) return;
+	if (!::IsWindow(m_hWnd) || m_bSuppressAutoShowUntilLeave) return;
+	if (m_state == MBS_PENDING_SHOW) {
+		// A move from the dwell band straight past the edge can skip the
+		// last in-view mouse message. Re-evaluate the existing deadline.
+		OnHostMouseMove(lastInView);
+		return;
+	}
+	if (m_state != MBS_HIDDEN) return;
 	m_anchorRect = m_host->GetVideoViewRect();
 	if (!m_anchorRect.PtInRect(lastInView) || m_anchorRect.right - lastInView.x > m_host->ScaleX(96)) return;
 	CPoint cursor;
@@ -1336,7 +1343,7 @@ void CMediaBrowserWnd::ResetInteraction()
 	m_motionActive = false;
 	m_motionOpening = false;
 	m_motion.Reset(0.0);
-	m_revealPx = -1;
+	m_bodyOffset = 0;
 	m_closePointer = CPoint(-1, -1);
 }
 

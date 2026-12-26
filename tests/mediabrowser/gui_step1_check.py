@@ -160,14 +160,21 @@ def move_cursor(x, y):
     user32.SetCursorPos(int(x), int(y))
 
 
-def wait_visible(hwnd, timeout=0.9):
+def wait_visible(hwnd, timeout=0.9, frames=None):
+    # The popup is stationary. Include the moving child in the stability test.
+    tree = find_tree(hwnd)
+    results_list = user32.GetDlgItem(hwnd, 3)
     end = time.monotonic() + timeout
     last = None
     stable_since = None
     while time.monotonic() < end:
         if user32.IsWindowVisible(hwnd):
             rc = rect_of(hwnd)
-            geometry = (rc.left, rc.top, rc.right, rc.bottom)
+            body = results_list if user32.IsWindowVisible(results_list) else tree
+            child = rect_of(body)
+            geometry = (rc.left, rc.top, rc.right, rc.bottom, child.left, child.right)
+            if frames is not None:
+                frames.append(geometry)
             if geometry != last:
                 last, stable_since = geometry, time.monotonic()
             elif time.monotonic() - stable_since >= 0.10:
@@ -628,11 +635,11 @@ def run_checks(proc, fixture):
     if not dw:
         return
 
-    # Give the drawer room and the tree a scrollbar: with a small window the
-    # 60%-width clamp makes the drawer cover the window center (breaking the
-    # test geometry) and with a huge window all tree items fit (nothing to
-    # scroll). 1400x820 satisfies both.
-    user32.MoveWindow(main_hwnd, 80, 60, 1400, 820, True)
+    # Leave a strip of desktop outside the view for real edge-crossing checks.
+    sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    print("Test desktop %d x %d" % (sw, sh))
+    user32.MoveWindow(main_hwnd, 40, 30, min(1400, sw - 160), min(820, sh - 120), True)
+    user32.SetForegroundWindow(main_hwnd)
     time.sleep(0.6)
 
     cl, ct, cr, cb = client_rect_screen(main_hwnd)
@@ -649,15 +656,23 @@ def run_checks(proc, fixture):
     while not user32.IsWindowVisible(dw) and time.monotonic() - t0 < 0.6:
         time.sleep(0.005)
     onset = (time.monotonic() - t0) * 1000
-    shown = wait_visible(dw, 0.8)
+    opening = []
+    shown = wait_visible(dw, 0.8, opening)
     settled = (time.monotonic() - t0) * 1000
     check("edge trigger shows drawer", shown, "onset=%.0fms, settled=%.0fms (includes 100ms stability wait)" % (onset, settled))
     check("edge trigger responds promptly", shown and onset <= 150, "onset=%.0fms" % onset)
     check("opening transition settles promptly", shown and settled <= 500,
           "includes 100ms stability observation: %.0fms" % settled)
 
+    check("popup remains fixed while opening", shown and len({f[:4] for f in opening}) == 1)
+    animating = wt.BOOL()
+    if user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(animating), 0) and animating.value:
+        check("list slides into a stationary popup", shown and opening[0][4] > opening[-1][4])
+
     # 2. stays visible over the tree (child window)
     drc = rect_of(dw)
+    tree = find_tree(dw)
+    check("list is inside the popup at rest", tree and rect_of(tree).right == drc.right)
     move_cursor((drc.left + drc.right) // 2, (drc.top + drc.bottom) // 2)
     time.sleep(0.3)
     check("stays visible over tree area", user32.IsWindowVisible(dw))
@@ -665,12 +680,16 @@ def run_checks(proc, fixture):
     # 3. auto hide after leaving
     t0 = time.monotonic()
     move_cursor(center_x, band_y)
-    initial_left = drc.left
+    initial_left = rect_of(tree).left
+    popup_fixed = True
     deadline = t0 + 0.8
     close_onset = None
     while time.monotonic() < deadline:
         visible = user32.IsWindowVisible(dw)
-        if close_onset is None and (not visible or rect_of(dw).left != initial_left):
+        if visible:
+            rc = rect_of(dw)
+            popup_fixed &= (rc.left, rc.top, rc.right, rc.bottom) == (drc.left, drc.top, drc.right, drc.bottom)
+        if close_onset is None and (not visible or rect_of(tree).left != initial_left):
             close_onset = (time.monotonic() - t0) * 1000
         if not visible:
             break
@@ -678,6 +697,7 @@ def run_checks(proc, fixture):
     hidden = not user32.IsWindowVisible(dw)
     hide_ms = (time.monotonic() - t0) * 1000
     check("auto hides after leaving", hidden, "elapsed=%.0fms" % hide_ms)
+    check("popup remains fixed while closing", popup_fixed)
     check("auto-hide starts promptly", close_onset is not None and close_onset <= 180,
           "onset=%s" % ("not observed" if close_onset is None else "%.0fms" % close_onset))
     check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
@@ -694,13 +714,26 @@ def run_checks(proc, fixture):
         # Skip the hot band entirely, then return from just outside the view.
         # A normal window has room to overshoot on the test monitor.
         overshoot = drc.right + (8 * dpi + 48) // 96
-        if overshoot < user32.GetSystemMetrics(0):
-            move_cursor(overshoot, band_y)
-            check("rightward swipe crossing the edge opens", wait_for(lambda: user32.IsWindowVisible(dw), .5))
-            move_cursor(drc.right - (60 * dpi + 48) // 96, band_y)
-            check("swipe remains open on entering drawer", wait_visible(dw))
-            move_cursor(center_x, band_y)
-            check("swipe hides normally after leaving", wait_hidden(dw))
+        far = drc.right + (36 * dpi + 48) // 96
+        check("room to cross the right edge", far < sw)
+        move_cursor(overshoot, band_y)
+        check("rightward swipe crossing the edge opens", wait_for(lambda: user32.IsWindowVisible(dw), .5))
+        # Longer than a complete open + hide cycle. The list must not blink shut.
+        time.sleep(.7)
+        check("drawer stays open while parked in the grace zone", user32.IsWindowVisible(dw))
+        move_cursor(drc.right - (60 * dpi + 48) // 96, band_y)
+        check("swipe remains open on entering drawer", wait_visible(dw))
+        move_cursor(center_x, band_y)
+        check("swipe hides normally after leaving", wait_hidden(dw))
+        move_cursor(drc.right - (40 * dpi + 48) // 96, band_y)
+        time.sleep(.1)
+        move_cursor(overshoot, band_y)
+        check("second swipe opens", wait_visible(dw))
+        move_cursor(far, band_y)
+        check("moving farther away outside the player closes it", wait_hidden(dw))
+        move_cursor(overshoot, band_y)
+        time.sleep(.2)
+        check("approaching from outside does not reopen", not user32.IsWindowVisible(dw))
         move_cursor(drc.right - (24 * dpi + 48) // 96, band_y)
         check("24 DIP inside activation band", wait_visible(dw, 0.8))
     else:

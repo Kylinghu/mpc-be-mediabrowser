@@ -85,7 +85,7 @@ private:
 	MediaBrowserMotion m_motion;
 	std::shared_ptr<int> m_windowSession;
 	std::chrono::steady_clock::time_point m_motionTime{};
-	int m_revealPx = -1;
+	int m_bodyOffset = 0; // X translation of the active native list inside the fixed popup
 	CRect m_motionRect{ 0, 0, 0, 0 };
 
 
@@ -234,6 +234,7 @@ private:
 	void StopTreeUpdate();
 	void ApplyTreeBatch();
 	void FinishDirectory(HTREEITEM item, bool success);
+	void BeginBrowseSession();
 	void OnDrawerOpened();
 	void RefreshTree(bool all = false, bool force = true);
 	void SetSortMode(int sort);

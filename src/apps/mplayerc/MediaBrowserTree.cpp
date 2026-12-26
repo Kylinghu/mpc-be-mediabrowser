@@ -154,7 +154,7 @@ LRESULT CMediaBrowserWnd::OnScanReady(WPARAM, LPARAM)
 
 void CMediaBrowserWnd::ScheduleTreeUpdate()
 {
-	if (!m_treeUpdateArmed && IsDrawerVisible() && !m_motionActive
+	if (!m_treeUpdateArmed && IsDrawerVisible() && (!m_motionActive || m_motionOpening)
 			&& !m_menuActive && !m_labelEditing && !m_fileOperationActive && (m_apply || !m_scanResults.empty())) {
 		m_treeUpdateArmed = SetTimer(TIMER_TREE_UPDATE, 10, nullptr) != 0;
 	}
@@ -188,7 +188,7 @@ void CMediaBrowserWnd::FinishDirectory(HTREEITEM item, bool success)
 
 void CMediaBrowserWnd::ApplyTreeBatch()
 {
-	if (!IsDrawerVisible() || m_motionActive || m_menuActive || m_labelEditing || m_fileOperationActive) {
+	if (!IsDrawerVisible() || (m_motionActive && !m_motionOpening) || m_menuActive || m_labelEditing || m_fileOperationActive) {
 		StopTreeUpdate();
 		return;
 	}
@@ -355,19 +355,23 @@ void CMediaBrowserWnd::OnTreeItemExpanded(NMHDR*, LRESULT* result)
 	UpdateWatch();
 }
 
+void CMediaBrowserWnd::BeginBrowseSession()
+{
+	if (m_openSession || m_fileOperationActive) return;
+	m_openSession = true;
+	if (m_firstOpen) {
+		m_firstOpen = false;
+		const auto root = m_tree.GetRootItem();
+		if (root && m_nodes.count(root)) m_tree.Expand(root, TVE_EXPAND);
+	} else {
+		RefreshTree(true, false);
+	}
+}
+
 void CMediaBrowserWnd::OnDrawerOpened()
 {
 	if (m_fileOperationActive) return;
-	if (!m_openSession) {
-		m_openSession = true;
-		if (m_firstOpen) {
-			m_firstOpen = false;
-			const auto root = m_tree.GetRootItem();
-			if (root && m_nodes.count(root)) m_tree.Expand(root, TVE_EXPAND);
-		} else {
-			RefreshTree(true, false);
-		}
-	}
+	BeginBrowseSession();
 	RefreshHistory();
 	if (m_highlightDirty) UpdateHighlight();
 	ContinueRestore();
