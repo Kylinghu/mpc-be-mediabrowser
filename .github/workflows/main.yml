@@ -55,7 +55,7 @@ jobs:
 
       - name: Build MPC-BE x64 for drawer checks
         if: env.DRAWER_TEST == 'true'
-        run: .\build.bat Build x64 Main Release NoWait
+        run: .\build.bat Build x64 MPCBE Release NoWait
         shell: pwsh
 
       - name: Build MPC-BE
@@ -94,6 +94,50 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: python -X utf8 -B -u tests/mediabrowser/recycle_menu_check.py --click-fixture
+
+      - name: Exercise live list animation and unpinned Chinese menus
+        if: env.DRAWER_TEST == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          @'
+          import ctypes as c
+          import os
+          import subprocess
+          import sys
+          if os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+              raise RuntimeError("Animation settings are only for the hosted test VM")
+          spi = c.windll.user32.SystemParametersInfoW
+          spi.argtypes = [c.c_uint, c.c_uint, c.c_void_p, c.c_uint]
+
+          def read(key):
+              enabled = c.c_int()
+              if not spi(key, 0, c.byref(enabled), 0):
+                  raise c.WinError()
+              return bool(enabled.value)
+
+          def change(key, flag):
+              # Last parameter 0 keeps the preference out of the Windows profile.
+              if not spi(key, 0, int(flag), 0):
+                  raise c.WinError()
+
+          effects, animation = read(0x103E), read(0x1042)
+          try:
+              if not effects:
+                  change(0x103F, True)
+              if not animation:
+                  change(0x1043, True)
+              if not read(0x1042):
+                  raise RuntimeError("The runner has disabled client area animation")
+              base = [sys.executable, "-X", "utf8", "-B", "-u"]
+              subprocess.run(base + ["tests/mediabrowser/gui_step1_check.py", "--require-animation", "--playback"], check=True)
+              subprocess.run(base + ["tests/mediabrowser/recycle_menu_check.py", "--animated-edge"], check=True)
+          finally:
+              if not animation:
+                  change(0x1043, False)
+              if not effects:
+                  change(0x103F, False)
+          '@ | python -X utf8 -B -u -
 
       - name: Upload Installer x64
         if: env.DRAWER_TEST != 'true'

@@ -238,14 +238,24 @@ def answer(pid, target, button):
     wait(lambda: not u.IsWindow(dialog), "dialog dismisses")
 
 
-def check(proc, media, recycle, interactive):
+def check(proc, media, recycle, interactive, edge):
     pid = proc.pid
     main = wait(lambda: g.get_main_frame(pid), "player startup", 20)
     u.MoveWindow(main, 50, 50, 910, 590, True)
     u.SetForegroundWindow(main)
     drawer = wait(lambda: g.find_drawer(main), "drawer")
-    g.post_command(main, g.ID_TOGGLE)
+    if edge:
+        u.ShowWindow(main, 3)  # SW_MAXIMIZE
+        wait(lambda: u.IsZoomed(main), "maximized frame")
+        width, height = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+        g.move_cursor(width // 4, height // 2)
+        time.sleep(.3)
+        g.move_cursor(width - 1, height // 2)
+    else:
+        g.post_command(main, g.ID_TOGGLE)
     require(g.wait_visible(drawer, 3), "drawer did not open")
+    if edge:
+        print("PASS unpinned drawer at the rightmost display pixel")
     tree = g.find_tree(drawer)
     root = wait(lambda: g.tree_children(tree), "root")[0]
     first, second = media / "A.avi", media / "B.avi"
@@ -275,6 +285,20 @@ def check(proc, media, recycle, interactive):
         menu(pid, drawer, results, 0, RECYCLE, interactive=True, switch_to=(0, 1, 1))
         answer(pid, second, IDNO)
         print("PASS a single right-click also switches targets in filtered results")
+    if edge:
+        g.move_cursor(width // 4, height // 2)
+        require(g.wait_hidden(drawer), "unpinned drawer stuck open after menu cancellation")
+        g.move_cursor(width - 1, height // 2)
+        frames = []
+        require(g.wait_visible(drawer, 2, frames), "reopen with active filter")
+        require(len({f[:4] for f in frames}) == 1 and all(f[6] == 0 for f in frames),
+                "filter animation moved or clipped the popup")
+        require(frames[0][4] > frames[-1][4] and u.IsWindowVisible(results)
+                and u.SendMessageW(results, LB_GETCOUNT, 0, 0) == 2,
+                "filtered rows must slide back in and remain usable")
+        print("PASS animated filtered list returns after cancelling on B")
+        menu(pid, drawer, results, 1, RECYCLE, interactive=True)
+        answer(pid, second, IDNO)
     search("")
     require(first.exists() and second.exists() and node(first) and node(second), "cancel changed tree or files")
     print("PASS dismiss, correct tree and search targets, and cancel")
@@ -306,7 +330,11 @@ def main():
     parser.add_argument("--light", action="store_true")
     parser.add_argument("--click-fixture", action="store_true", help="Exercise physical mouse clicks on the temporary player")
     parser.add_argument("--recycle-fixture", action="store_true", help="Also move the synthetic A.avi to the Recycle Bin; implies --click-fixture")
+    parser.add_argument("--animated-edge", action="store_true",
+                        help="Maximized, unpinned with active animation and Chinese resources. Implies --click-fixture.")
     args = parser.parse_args()
+    if args.animated_edge and args.recycle_fixture:
+        parser.error("The edge check only cancels file operations")
     require(c.sizeof(c.c_void_p) == 8 and c.sizeof(Input) == 40, "Use x64 Python on Windows")
     require(not windows("MPC-BE"), "Close all running MPC-BE instances")
     build = Path(__file__).resolve().parents[2] / "_bin" / "mpc-be_x64"
@@ -323,13 +351,18 @@ def main():
         for stem in ("A", "B"):
             g.write_test_avi(media / (stem + ".avi"))
         (media / "A.en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
+        if args.animated_edge:
+            require((tmp / "Lang" / "mpcresources.sc.dll").is_file(), "Chinese resource DLL missing")
         (tmp / "mpc-be64.ini").write_text(
             f"[Theme]\nUseDarkTheme={int(not args.light)}\nDarkMenu=1\n"
-            "[Settings]\nMediaBrowserEnabled=1\nMediaBrowserPinned=1\nMediaBrowserHover=0\n"
+            f"[Settings]\nMediaBrowserEnabled=1\nMediaBrowserPinned={int(not args.animated_edge)}\n"
+            f"MediaBrowserHover={int(args.animated_edge)}\nMediaBrowserAnimate=1\n"
+            f"Language={'sc' if args.animated_edge else 'en'}\n"
             f"MediaBrowserRootCount=1\nMediaBrowserRoot0={media}\n", encoding="utf-8")
         proc = subprocess.Popen([str(tmp / "mpc-be64.exe"), "/new"], cwd=tmp)
         try:
-            check(proc, media, args.recycle_fixture, args.click_fixture or args.recycle_fixture)
+            check(proc, media, args.recycle_fixture,
+                  args.click_fixture or args.recycle_fixture or args.animated_edge, args.animated_edge)
         finally:
             frame = g.get_main_frame(proc.pid)
             if frame:

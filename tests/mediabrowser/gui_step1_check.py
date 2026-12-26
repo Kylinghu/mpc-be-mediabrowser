@@ -174,7 +174,9 @@ def wait_visible(hwnd, timeout=0.9, frames=None):
             child = rect_of(body)
             geometry = (rc.left, rc.top, rc.right, rc.bottom, child.left, child.right)
             if frames is not None:
-                frames.append(geometry)
+                bounds = wt.RECT()
+                region = user32.GetWindowRgnBox(hwnd, ctypes.byref(bounds))
+                frames.append(geometry + (region,))
             if geometry != last:
                 last, stable_since = geometry, time.monotonic()
             elif time.monotonic() - stable_since >= 0.10:
@@ -665,8 +667,14 @@ def run_checks(proc, fixture):
           "includes 100ms stability observation: %.0fms" % settled)
 
     check("popup remains fixed while opening", shown and len({f[:4] for f in opening}) == 1)
+    check("opening does not install a window region", shown and all(f[6] == 0 for f in opening))
     animating = wt.BOOL()
-    if user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(animating), 0) and animating.value:
+    if not user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(animating), 0):
+        raise ctypes.WinError()
+    print("Client area animations:", bool(animating.value))
+    if "--require-animation" in sys.argv:
+        check("animated run has system animation enabled", animating.value)
+    if animating.value:
         check("list slides into a stationary popup", shown and opening[0][4] > opening[-1][4])
 
     # 2. stays visible over the tree (child window)
@@ -682,6 +690,7 @@ def run_checks(proc, fixture):
     move_cursor(center_x, band_y)
     initial_left = rect_of(tree).left
     popup_fixed = True
+    body_moved = False
     deadline = t0 + 0.8
     close_onset = None
     while time.monotonic() < deadline:
@@ -689,7 +698,8 @@ def run_checks(proc, fixture):
         if visible:
             rc = rect_of(dw)
             popup_fixed &= (rc.left, rc.top, rc.right, rc.bottom) == (drc.left, drc.top, drc.right, drc.bottom)
-        if close_onset is None and (not visible or rect_of(tree).left != initial_left):
+            body_moved |= rect_of(tree).left > initial_left
+        if close_onset is None and (not visible or body_moved):
             close_onset = (time.monotonic() - t0) * 1000
         if not visible:
             break
@@ -698,6 +708,8 @@ def run_checks(proc, fixture):
     hide_ms = (time.monotonic() - t0) * 1000
     check("auto hides after leaving", hidden, "elapsed=%.0fms" % hide_ms)
     check("popup remains fixed while closing", popup_fixed)
+    if animating.value:
+        check("list slides out before popup hides", body_moved)
     check("auto-hide starts promptly", close_onset is not None and close_onset <= 180,
           "onset=%s" % ("not observed" if close_onset is None else "%.0fms" % close_onset))
     check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
