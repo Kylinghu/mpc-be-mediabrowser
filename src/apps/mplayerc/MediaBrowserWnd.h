@@ -60,7 +60,6 @@ private:
 		MBS_CLOSING,
 	};
 
-	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
 	static constexpr int    MIN_WIDTH_DIP = 220;

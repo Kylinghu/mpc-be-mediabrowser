@@ -36,6 +36,14 @@ int main()
 				assert(!RevealDelayMs(view, right + 1, 560, dpi, true));
 				assert(RevealDelayMs(view, right - band, 0, dpi) == 90);
 				assert(!RevealDelayMs(view, right - band - 1, 0, dpi));
+
+				const int left = right - view.Width() / 2;
+				assert(ExitDelayMs(view, left, left - px(24), 0, dpi) == 80);
+				assert(ExitDelayMs(view, left, left - px(24) - 1, 0, dpi) == 20);
+				assert(ExitDelayMs(view, left, view.x0, 0, dpi) == 20);
+				assert(ExitDelayMs(view, left, view.x0 - 1, 0, dpi) == 80);
+				assert(ExitDelayMs(view, left, view.x0, view.y1, dpi) == 80);
+				assert(ExitDelayMs(view, left, right + px(8), 0, dpi) == 80);
 			}
 		}
 		assert(!RevealDelayMs({}, 0, 0, dpi));

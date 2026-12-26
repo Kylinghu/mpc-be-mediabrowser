@@ -30,6 +30,10 @@ struct Box {
 	int Width() const { return x1 - x0; }
 	int Height() const { return y1 - y0; }
 };
+constexpr int EdgeGraceDip = 24;
+constexpr unsigned FastDelayMs = 20;
+constexpr unsigned HideDelayMs = 80;
+
 // Screen pixels. Allow a small overshoot only for a gesture that began
 // in the view. A pointer arriving from outside must first enter the view.
 inline unsigned RevealDelayMs(Box view, int x, int y, int dpi, bool allowExit = false)
@@ -37,9 +41,18 @@ inline unsigned RevealDelayMs(Box view, int x, int y, int dpi, bool allowExit = 
 	if (view.Empty() || x < view.x0 || y < view.y0 || y >= view.y1) return 0;
 	const auto px = [dpi](int dip) { return (dip * dpi + 48) / 96; };
 	const int distance = view.x1 - x; // RECT right is exclusive
-	if (distance <= 0 && (!allowExit || -distance > px(24))) return 0;
-	if (distance <= px(16)) return 20;
+	if (distance <= 0 && (!allowExit || -distance > px(EdgeGraceDip))) return 0;
+	if (distance <= px(16)) return FastDelayMs;
 	return distance <= std::min(px(32), view.Width() / 12) ? 90 : 0;
+}
+
+// Keep the normal grace time close to the drawer. Once the pointer has
+// moved well back into the picture, let playback reclaim it promptly.
+inline unsigned ExitDelayMs(Box view, int drawerLeft, int x, int y, int dpi)
+{
+	const int margin = (EdgeGraceDip * dpi + 48) / 96;
+	const bool inView = x >= view.x0 && x < view.x1 && y >= view.y0 && y < view.y1;
+	return inView && x < drawerLeft - margin ? FastDelayMs : HideDelayMs;
 }
 
 struct Plan {

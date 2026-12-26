@@ -516,13 +516,14 @@ void CMediaBrowserWnd::TickMotion()
 
 // state machine
 
+static MediaBrowserLayout::Box ViewBox(const CRect& r)
+{
+	return { static_cast<int>(r.left), static_cast<int>(r.top), static_cast<int>(r.right), static_cast<int>(r.bottom) };
+}
+
 DWORD CMediaBrowserWnd::RevealDelayAt(const CPoint& ptScreen, bool allowExit) const
 {
-	// CRect coordinates are LONG; Box uses int, both 32-bit on Windows.
-	const auto& r = m_anchorRect;
-	return MediaBrowserLayout::RevealDelayMs(
-		{ static_cast<int>(r.left), static_cast<int>(r.top), static_cast<int>(r.right), static_cast<int>(r.bottom) },
-		ptScreen.x, ptScreen.y, m_host->GetDPIX(), allowExit);
+	return MediaBrowserLayout::RevealDelayMs(ViewBox(m_anchorRect), ptScreen.x, ptScreen.y, m_host->GetDPIX(), allowExit);
 }
 
 static bool IsPointerBusy()
@@ -613,8 +614,12 @@ void CMediaBrowserWnd::RequestHide()
 	}
 	MbTrace(L"RequestHide -> pending");
 
+	CPoint cursor;
+	const DWORD delay = GetCursorPos(&cursor)
+		? MediaBrowserLayout::ExitDelayMs(ViewBox(m_anchorRect), OpenRect().left, cursor.x, cursor.y, m_host->GetDPIX())
+		: MediaBrowserLayout::HideDelayMs;
 	m_state = MBS_PENDING_HIDE;
-	StartOneShotTimer(TIMER_HIDE, HIDE_DELAY_MS);
+	StartOneShotTimer(TIMER_HIDE, delay);
 }
 
 void CMediaBrowserWnd::HideDrawer(bool bSuppressAutoShow, bool restoreFocus)
@@ -735,7 +740,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 		// not immediately close it. Outside the view there may be no more
 		// mouse messages, so recheck only while the cursor is in this strip.
 		if (!IsPointerBusy() && m_host->CanShowMediaBrowser() && RevealDelayAt(pt, true)) {
-			StartOneShotTimer(TIMER_HIDE, HIDE_DELAY_MS);
+			StartOneShotTimer(TIMER_HIDE, MediaBrowserLayout::HideDelayMs);
 			return;
 		}
 		StartMotion(false);
