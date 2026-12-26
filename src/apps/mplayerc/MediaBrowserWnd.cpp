@@ -572,9 +572,18 @@ void CMediaBrowserWnd::StartOneShotTimer(const UINT_PTR timerId, const DWORD del
 	}
 }
 
-bool CMediaBrowserWnd::TimerExpired(const UINT_PTR /*timerId*/) const
+bool CMediaBrowserWnd::ConsumeOneShotTimer(UINT_PTR timerId)
 {
-	return GetTickCount64() >= m_timerDeadline;
+	const ULONGLONG now = GetTickCount64();
+	if (now < m_timerDeadline) {
+		// WM_TIMER may be early, or left over from a previous request.
+		// Waiting for the next periodic tick adds another full hover delay.
+		StartOneShotTimer(timerId, static_cast<DWORD>(m_timerDeadline - now));
+		return false;
+	}
+	KillTimer(timerId);
+	m_timerDeadline = 0;
+	return true;
 }
 
 void CMediaBrowserWnd::DisarmTimers()
@@ -679,12 +688,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 		return;
 	}
 	if (nIDEvent == TIMER_SHOW) {
-		MbTrace(L"timer SHOW: state=%d expired=%d", (int)m_state, (int)TimerExpired(nIDEvent));
-		if (m_state != MBS_PENDING_SHOW || !TimerExpired(nIDEvent)) {
-			return;
-		}
-		KillTimer(TIMER_SHOW);
-		m_timerDeadline = 0;
+		if (m_state != MBS_PENDING_SHOW || !ConsumeOneShotTimer(nIDEvent)) return;
 
 		CPoint pt;
 		m_anchorRect = m_host->GetVideoViewRect();
@@ -708,12 +712,7 @@ void CMediaBrowserWnd::OnTimer(UINT_PTR nIDEvent)
 	}
 
 	if (nIDEvent == TIMER_HIDE) {
-		MbTrace(L"timer HIDE: state=%d expired=%d", (int)m_state, (int)TimerExpired(nIDEvent));
-		if (m_state != MBS_PENDING_HIDE || !TimerExpired(nIDEvent)) {
-			return;
-		}
-		KillTimer(TIMER_HIDE);
-		m_timerDeadline = 0;
+		if (m_state != MBS_PENDING_HIDE || !ConsumeOneShotTimer(nIDEvent)) return;
 
 		if (IsAutoHideFrozen()) {
 			m_state = MBS_VISIBLE;

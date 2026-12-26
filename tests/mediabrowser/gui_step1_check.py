@@ -714,6 +714,25 @@ def run_checks(proc, fixture):
           "onset=%s" % ("not observed" if close_onset is None else "%.0fms" % close_onset))
     check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
 
+    # Exercise timer quantization across consecutive real edge entries. Each
+    # cycle must meet the same onset bound as the first, with no retries.
+    starts = []
+    for _ in range(5):
+        move_cursor(band_x, band_y)
+        if not wait_visible(dw):
+            break
+        left = rect_of(tree).left
+        t0 = time.monotonic()
+        move_cursor(center_x, band_y)
+        if not wait_for(lambda: not user32.IsWindowVisible(dw) or rect_of(tree).left > left, .4):
+            break
+        starts.append((time.monotonic() - t0) * 1000)
+        if not wait_hidden(dw):
+            break
+    check("all five repeated hover exits start within 180ms", hidden and len(starts) == 5
+          and not user32.IsWindowVisible(dw) and max(starts) <= 180,
+          "onsets (ms): " + ", ".join("%.0f" % start for start in starts))
+
     # 4. Use the settled drawer edge, not the desktop edge. A normal
     # window and a maximized window must both open from inside the video.
     get_dpi = getattr(user32, "GetDpiForWindow", None)

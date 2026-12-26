@@ -54,6 +54,7 @@ jobs:
         shell: pwsh
 
       - name: Build MPC-BE x64 for drawer checks
+        id: drawer_build
         if: env.DRAWER_TEST == 'true'
         run: .\build.bat Build x64 MPCBE Release NoWait
         shell: pwsh
@@ -90,13 +91,13 @@ jobs:
         run: python -X utf8 -B -u tests/mediabrowser/gui_step1_check.py --playback
 
       - name: Check native menu switching and cancellation
-        if: always() && !cancelled() && env.DRAWER_TEST == 'true' && hashFiles('_bin/mpc-be_x64/mpc-be64.exe') != ''
+        if: always() && !cancelled() && steps.drawer_build.outcome == 'success'
         timeout-minutes: 3
         shell: pwsh
         run: python -X utf8 -B -u tests/mediabrowser/recycle_menu_check.py --click-fixture
 
       - name: Exercise live list animation and unpinned Chinese menus
-        if: env.DRAWER_TEST == 'true'
+        if: always() && !cancelled() && steps.drawer_build.outcome == 'success'
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -130,8 +131,10 @@ jobs:
               if not read(0x1042):
                   raise RuntimeError("The runner has disabled client area animation")
               base = [sys.executable, "-X", "utf8", "-B", "-u"]
-              subprocess.run(base + ["tests/mediabrowser/gui_step1_check.py", "--require-animation", "--playback"], check=True)
-              subprocess.run(base + ["tests/mediabrowser/recycle_menu_check.py", "--animated-edge"], check=True)
+              drawer = subprocess.run(base + ["tests/mediabrowser/gui_step1_check.py", "--require-animation", "--playback"])
+              menu = subprocess.run(base + ["tests/mediabrowser/recycle_menu_check.py", "--animated-edge"])
+              if drawer.returncode or menu.returncode:
+                  raise RuntimeError(f"Animated drawer exit {drawer.returncode}, menu exit {menu.returncode}")
           finally:
               if not animation:
                   change(0x1043, False)

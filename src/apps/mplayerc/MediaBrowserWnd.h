@@ -203,7 +203,7 @@ private:
 	void ApplyFilter();
 
 	void StartOneShotTimer(const UINT_PTR timerId, const DWORD delayMs);
-	bool TimerExpired(const UINT_PTR timerId) const;
+	bool ConsumeOneShotTimer(UINT_PTR timerId);
 	void DisarmTimers();
 
 	DWORD RevealDelayAt(const CPoint& ptScreen, bool allowExit = false) const;
