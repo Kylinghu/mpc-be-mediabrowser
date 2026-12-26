@@ -39,8 +39,10 @@ jobs:
 
       - name: Prepare MSYS
         run: |
-          curl -sSL https://github.com/Aleksoid1978/MSYS/raw/main/MSYS_MinGW-w64_GCC_1521_x86-x64.7z -o MSYS.7z
-          7z x MSYS.7z -oC:\\MSYS
+          curl.exe --fail --show-error --location --retry 2 https://raw.githubusercontent.com/Aleksoid1978/MSYS/3d89b54078e6410b625a618367c7f640da6b9802/MSYS_MinGW-w64_GCC_1521_x86-x64.7z -o MSYS.7z
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x MSYS.7z -oC:\MSYS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           echo '@ECHO OFF' > environments.bat
           echo 'SET "MPCBE_MSYS=C:\\MSYS"' >> environments.bat
           echo 'SET "MPCBE_MINGW=C:\\MSYS\\mingw"' >> environments.bat

@@ -212,6 +212,8 @@ def menu(pid, drawer, control, row, command=None, *, interactive=False, switch_t
         require(command == RECYCLE and owned(control, pid) and u.PostMessageW(control, g.WM_KEYDOWN, g.VK_DELETE, 0),
                 "Cannot verify selected test item")
 
+    return {key: label for key, _, label, _ in top}
+
 
 def answer(pid, target, button):
     def find():
@@ -262,7 +264,9 @@ def check(proc, media, recycle, interactive, edge):
     def node(file):
         return g.child_named(tree, root, file.name)
     wait(lambda: node(first) and node(second), "two synthetic AVIs")
-    menu(pid, drawer, tree, 1, interactive=interactive)
+    labels = menu(pid, drawer, tree, 1, interactive=interactive)
+    if edge:
+        require("播放" in labels[PLAY], "Chinese playback command missing")
     require(not windows("#32770", pid) and first.exists() and second.exists(), "dismiss changed files")
     menu(pid, drawer, tree, 1, RECYCLE, interactive=interactive)
     answer(pid, first, IDNO)
