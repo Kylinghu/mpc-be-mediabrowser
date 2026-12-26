@@ -46,10 +46,6 @@ HTREEITEM CMediaBrowserWnd::InsertNode(const CStringW& name, const CStringW& pat
 {
 	const auto item = m_tree.InsertItem(name, parent, after);
 	if (!item) return nullptr;
-	if (m_icons.GetSafeHandle()) {
-		const int image = kind == NodeKind::Video ? 1 : 0;
-		m_tree.SetItemImage(item, image, image);
-	}
 	Node node;
 	node.id = ++m_nextNode;
 	node.path = path;
@@ -130,8 +126,10 @@ void CMediaBrowserWnd::QueueScan(HTREEITEM item, bool background)
 	request.path = node.path.GetString();
 	request.videoExtensions = VideoExtensions();
 	node.serial = request.serial;
+	// Keep populated directories stable during a background refresh.
+	const bool showStatus = !background || node.state != LoadState::Loaded;
 	node.state = LoadState::Loading;
-	SetStatus(item, BrowserText(IDS_MB_LOADING));
+	if (showStatus) SetStatus(item, BrowserText(IDS_MB_LOADING));
 	if (!m_model.Submit(std::move(request))) {
 		node.state = LoadState::Failed;
 		SetStatus(item, BrowserText(IDS_MB_SCAN_FAILED));
@@ -326,6 +324,7 @@ void CMediaBrowserWnd::OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult)
 void CMediaBrowserWnd::OnTreeDelete(NMHDR* pNMHDR, LRESULT* pResult)
 {
 	auto* notification = reinterpret_cast<NMTREEVIEW*>(pNMHDR);
+	if (m_hotTreeItem == notification->itemOld.hItem) m_hotTreeItem = nullptr;
 	const auto it = m_nodes.find(notification->itemOld.hItem);
 	if (it != m_nodes.end()) {
 		const auto id = it->second.id;
@@ -383,7 +382,16 @@ void CMediaBrowserWnd::RefreshTree(bool all, bool force)
 {
 	if (!IsDrawerVisible()) return;
 	if (!all) {
-		auto selected = m_tree.GetSelectedItem();
+		// F5 follows the visible surface, not the previous tree selection
+		// hidden behind the search results. A stale row must not retarget.
+		HTREEITEM selected = nullptr;
+		if (m_filterActive) {
+			const int index = m_searchResults.GetCurSel();
+			if (index >= 0 && static_cast<size_t>(index) < m_searchIds.size())
+				selected = ItemById(m_searchIds[index]);
+		} else {
+			selected = m_tree.GetSelectedItem();
+		}
 		auto it = m_nodes.find(selected);
 		if (it == m_nodes.end() || it->second.kind == NodeKind::Video) selected = selected ? m_tree.GetParentItem(selected) : nullptr;
 		if (selected && m_nodes.count(selected)) {
@@ -408,6 +416,7 @@ void CMediaBrowserWnd::SetSortMode(int sort)
 	auto& settings = AfxGetAppSettings();
 	if (settings.iMediaBrowserSort == sort) return;
 	settings.iMediaBrowserSort = sort;
+	InvalidateRect(r_Sort, FALSE);
 	settings.SaveMediaBrowserRoots();
 	m_playIntent.reset();
 	m_scanResults.clear();
@@ -609,6 +618,9 @@ void CMediaBrowserWnd::UpdateHighlight()
 		}
 	}
 	m_highlightDirty = false;
+	m_tree.Invalidate(FALSE);
+	m_searchResults.Invalidate(FALSE);
+	InvalidateRect(r_Locate, FALSE);
 }
 
 void CMediaBrowserWnd::LocateCurrent()
@@ -786,6 +798,7 @@ void CMediaBrowserWnd::RefreshHistory()
 		m_historyPositions.emplace(path.GetString(), entry.Position);
 	}
 	m_tree.Invalidate(FALSE);
+	m_searchResults.Invalidate(FALSE);
 }
 
 void CMediaBrowserWnd::UpdateWatch()
@@ -805,14 +818,17 @@ void CMediaBrowserWnd::UpdateWatch()
 		}
 	}
 	std::sort(directories.begin(), directories.end());
-	m_watch.SetDirectories(std::move(directories));
+	m_watch.SetDirectories(std::move(directories), static_cast<CMediaBrowserModel::SortMode>(AfxGetAppSettings().iMediaBrowserSort));
 }
 
 LRESULT CMediaBrowserWnd::OnWatchReady(WPARAM, LPARAM)
 {
 	const auto changed = m_watch.TakeChanges();
+	// Coalesce from the first event. Resetting the deadline on every write
+	// can indefinitely hide a new episode while another file is growing.
+	const bool first = m_watchDirty.empty();
 	m_watchDirty.insert(changed.begin(), changed.end());
-	if (IsDrawerVisible() && !m_motionActive && !m_watchDirty.empty())
+	if (first && IsDrawerVisible() && !m_motionActive && !m_watchDirty.empty())
 		SetTimer(TIMER_WATCH_REFRESH, 350, nullptr);
 	return 0;
 }

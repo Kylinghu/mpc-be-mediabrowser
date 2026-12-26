@@ -20,6 +20,9 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include <sherrors.h>
+#endif
 #include <memory>
 #include <optional>
 #include <set>
@@ -34,6 +37,33 @@ namespace MediaBrowserFileOps {
 		bool cancelled = false;
 		bool rollbackIncomplete = false;
 		bool ok() const { return hr == S_OK && !cancelled; }
+	};
+	// A single queued video. Shell can report "aborted" for both errors
+	// and cancellations, even when PerformOperations itself returned S_OK.
+	struct RecycleStatus {
+		HRESULT preflight = S_OK;
+		std::optional<HRESULT> item;
+		bool inBin = false;
+		HRESULT finish = S_OK;
+
+		Result Resolve(HRESULT performed, HRESULT queried, bool aborted) const {
+			const auto cancelled = [](HRESULT hr) {
+				return hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)
+					|| hr == COPYENGINE_E_USER_CANCELLED || hr == COPYENGINE_S_USER_IGNORED;
+			};
+			if (FAILED(preflight)) return {preflight};
+			// PostDeleteItem reports the actual operation, not the request.
+			// A returned Recycle Bin item proves the move already happened.
+			if (item && SUCCEEDED(*item) && !cancelled(*item) && inBin) return {S_OK};
+			if (item && FAILED(*item) && !cancelled(*item)) return {*item};
+			if ((item && cancelled(*item)) || cancelled(finish) || cancelled(performed))
+				return {HRESULT_FROM_WIN32(ERROR_CANCELLED), true};
+			if (FAILED(finish)) return {finish};
+			if (FAILED(performed)) return {performed};
+			if (FAILED(queried)) return {queried};
+			if (aborted) return {HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED)};
+			return {E_FAIL}; // no positive recycle receipt
+		}
 	};
 	Result RecycleVideo(HWND owner, const CStringW& path);
 	bool ValidRename(const CStringW& path, const CStringW& newName);

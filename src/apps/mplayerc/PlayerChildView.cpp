@@ -61,9 +61,12 @@ void CChildView::OnMouseLeave()
 	GetClientRect(r);
 	if (!r.PtInRect(p)) {
 		m_pMainFrame->StopAutoHideCursor();
-		m_pMainFrame->OnViewMouseLeave();
+		CPoint lastInView = m_lastMousePoint;
+		ClientToScreen(&lastInView);
+		m_pMainFrame->OnViewMouseLeave(lastInView);
 	}
 
+	m_lastMousePoint = CPoint(-1, -1);
 	m_bTrackingMouseLeave = false;
 	CWnd::OnMouseLeave();
 }

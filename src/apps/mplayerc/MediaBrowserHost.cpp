@@ -40,7 +40,6 @@ public:
 	int ScaleSystemToMonitorY(int value) const override { return m_frame->ScaleSystemToMonitorY(value); }
 	int GetDPIX() const override { return m_frame->GetDPIX(); }
 	void SetFocus() override { m_frame->SetFocus(); }
-	void SetColorMenu(CMenu& menu) override { m_frame->SetColorMenu(menu); }
 	bool IsMediaLoaded() const override { return m_frame->GetLoadState() == MLS_LOADED; }
 	bool IsMediaClosed() const override { return m_frame->GetLoadState() == MLS_CLOSED; }
 	bool IsMediaBusy() const override {

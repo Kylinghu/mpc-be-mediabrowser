@@ -27,7 +27,6 @@
 #include <deque>
 #include <mutex>
 #include <thread>
-#include <cwctype>
 #include <Shlwapi.h>
 
 struct CMediaBrowserModel::State {
@@ -260,6 +259,7 @@ struct CMediaBrowserWatch::State {
 	UINT message = 0;
 	bool stopped = false;
 	bool needsRetry = false;
+	DWORD filter = 0;
 	std::vector<Directory> directories;
 	std::set<uint64_t> changes;
 	~State() { if (wake) ::CloseHandle(wake); }
@@ -290,12 +290,18 @@ void CMediaBrowserWatch::Stop()
 	::SetEvent(state->wake);
 }
 
-void CMediaBrowserWatch::SetDirectories(std::vector<Directory> directories)
+void CMediaBrowserWatch::SetDirectories(std::vector<Directory> directories, CMediaBrowserModel::SortMode sort)
 {
 	auto state = m_state;
 	if (!state) return;
+	// Downloads can write continuously. Watch metadata only when it changes
+	// the visible order; name changes always matter.
+	DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
+	if (sort == CMediaBrowserModel::SortMode::Size) filter |= FILE_NOTIFY_CHANGE_SIZE;
+	if (sort == CMediaBrowserModel::SortMode::Modified) filter |= FILE_NOTIFY_CHANGE_LAST_WRITE;
 	std::lock_guard<std::mutex> lock(state->mutex);
-	if (state->stopped || (state->directories == directories && !state->needsRetry)) return;
+	if (state->stopped || (state->filter == filter && state->directories == directories && !state->needsRetry)) return;
+	state->filter = filter;
 	state->directories = std::move(directories);
 	state->needsRetry = false;
 	::SetEvent(state->wake);
@@ -318,6 +324,7 @@ void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
 		HANDLE handle = INVALID_HANDLE_VALUE;
 	};
 	std::map<uint64_t, Watched> watched;
+	DWORD activeFilter = 0;
 	for (;;) {
 		std::vector<HANDLE> handles{state->wake};
 		std::vector<uint64_t> ids;
@@ -328,30 +335,36 @@ void CMediaBrowserWatch::Watch(std::shared_ptr<State> state)
 		const DWORD signaled = ::WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, INFINITE);
 		if (signaled == WAIT_OBJECT_0) {
 			std::vector<Directory> directories;
+			DWORD filter;
 			{
 				std::lock_guard<std::mutex> lock(state->mutex);
 				if (state->stopped) break;
 				directories = state->directories;
+				filter = state->filter;
 			}
 			for (auto it = watched.begin(); it != watched.end();) {
 				const auto retained = std::find_if(directories.begin(), directories.end(), [&](const Directory& d) {
 					return d.first == it->first && d.second == it->second.path;
 				});
-				if (retained != directories.end()) ++it;
+				if (activeFilter == filter && retained != directories.end()) ++it;
 				else {
 					::FindCloseChangeNotification(it->second.handle);
 					it = watched.erase(it);
 				}
 			}
+			activeFilter = filter;
 			for (const auto& directory : directories) {
 				if (watched.size() >= 16 || watched.count(directory.first)) continue;
 				const auto& path = directory.second;
 				if (path.size() < 3 || path[1] != L':' || path[2] != L'\\'
 						|| ::GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED) continue;
-				HANDLE handle = ::FindFirstChangeNotificationW(MediaBrowserPath::Extended(path).c_str(), FALSE,
-					FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
-					| FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
-				if (handle != INVALID_HANDLE_VALUE) watched.emplace(directory.first, Watched{path, handle});
+				HANDLE handle = ::FindFirstChangeNotificationW(MediaBrowserPath::Extended(path).c_str(), FALSE, filter);
+				if (handle != INVALID_HANDLE_VALUE) {
+					watched.emplace(directory.first, Watched{path, handle});
+				} else {
+					std::lock_guard<std::mutex> lock(state->mutex);
+					state->needsRetry = true; // retry on the next viewport update, not a polling loop
+				}
 			}
 			continue;
 		}

@@ -1199,7 +1199,7 @@ public:
 
 	void CreateMediaBrowser();
 	void DestroyMediaBrowser();
-	void OnViewMouseLeave();
+	void OnViewMouseLeave(const CPoint& lastInView);
 
 	void CreateOSDBar();
 	bool OSDBarSetPos();

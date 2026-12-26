@@ -79,7 +79,8 @@ public:
 	~CMediaBrowserWatch();
 	void Start(HWND target, UINT message);
 	void Stop();
-	void SetDirectories(std::vector<Directory> directories);
+	void SetDirectories(std::vector<Directory> directories,
+		CMediaBrowserModel::SortMode sort = CMediaBrowserModel::SortMode::Name);
 	std::set<uint64_t> TakeChanges();
 
 private:

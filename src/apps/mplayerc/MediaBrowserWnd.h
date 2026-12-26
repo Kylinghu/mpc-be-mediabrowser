@@ -32,7 +32,7 @@ class CMainFrame;
 
 // CMediaBrowserWnd
 //
-// Step 1 floating drawer: an owned WS_POPUP window anchored to the right edge of
+// Native floating drawer: an owned WS_POPUP window anchored to the right edge of
 // the video view. It never participates in MFC docking, never resizes the video
 // canvas and never touches the render pipeline. Show/hide is driven by the host
 // frame's mouse stream (edge trigger) and by one-shot deadline-checked timers.
@@ -60,19 +60,16 @@ private:
 		MBS_CLOSING,
 	};
 
-	static constexpr DWORD SHOW_DELAY_MS = 20;
 	static constexpr DWORD HIDE_DELAY_MS = 80;
 	static constexpr UINT MOTION_TICK_MS = 10;
-	static constexpr int    TRIGGER_DIP = 16;    // hot zone width at the view's right edge
-	static constexpr int    TRIGGER_GRACE_DIP = 24; // tolerance outside the right edge for fast swipes
 	static constexpr int    HANDLE_DIP = 6;      // client-area width resize handle (left side)
-	static constexpr int    HEADER_DIP = 38;     // top bar height
 	static constexpr int    MIN_WIDTH_DIP = 220;
 	static constexpr int    MAX_WIDTH_DIP = 600;
 
 	std::unique_ptr<IMediaBrowserHost> m_host;
 
 	BrowserState m_state = MBS_HIDDEN;
+	ULONGLONG m_hoverSince = 0;                  // start of the current uninterrupted hover
 	ULONGLONG m_timerDeadline = 0;               // GetTickCount64 deadline of the armed one-shot timer
 
 	bool m_bPinned = false;                      // Pin button: freeze auto-hide
@@ -82,11 +79,6 @@ private:
 	bool m_bRoutingWheel = false;
 	bool m_bDraggingWidth = false;
 	CPoint m_closePointer{ -1, -1 }; // actual cursor at explicit close
-	CPoint m_lastHostCursor{ -1, -1 };
-	CPoint m_lastInViewCursor{ -1, -1 };
-	bool m_hasLastHostCursor = false;
-	bool m_hasLastInViewCursor = false;
-	bool m_triggerByEdgeExit = false;
 	bool m_manualClosing = false;
 	bool m_motionActive = false;
 	bool m_motionOpening = false;
@@ -104,7 +96,20 @@ private:
 	CEdit m_search;
 	CListBox m_searchResults;
 	CBrush m_searchBrush;
-	CImageList m_icons;
+	CBrush m_bodyBrush;
+	CToolTipCtrl m_tips;
+	struct Palette {
+		COLORREF background, foreground, muted, divider, field, hover, selected, accent, active;
+	} m_colors{};
+	CFont m_titleFont, m_strongFont, m_metaFont;
+	HTREEITEM m_hotTreeItem = nullptr;
+	int m_hotResult = -1;
+	enum class Glyph { Add, Refresh, Locate, Pin, Close, Search, Sort, Video, Folder, Playing, Clock, Right, Down };
+	void DrawGlyph(CDC& dc, Glyph icon, CPoint center, COLORREF color);
+	void DrawMediaRow(CDC& dc, CRect row, HTREEITEM item, int textLeft, bool selected, bool hot, bool result);
+	void UpdateRowHover(HWND hwnd, const CPoint* pt);
+	void ShowSortMenu();
+	int HitTool(CPoint point) const;
 	bool m_searchDirty = false;
 	bool m_filterActive = false;
 	std::vector<uint64_t> m_searchIds;
@@ -139,7 +144,6 @@ private:
 	static constexpr UINT WM_RENAME_READY = WM_APP + 0x512;
 	static constexpr UINT WM_FILE_READY = WM_APP + 0x513;
 	static constexpr UINT WM_WATCH_READY = WM_APP + 0x514;
-	static constexpr UINT WM_CONTEXT_READY = WM_APP + 0x515;
 	CMediaBrowserModel m_model;
 	CMediaBrowserWatch m_watch;
 	std::set<uint64_t> m_watchDirty;
@@ -159,9 +163,6 @@ private:
 	bool m_openSession = false;
 	bool m_firstOpen = true;
 	bool m_menuActive = false;
-	bool m_hasPendingContextMenu = false;
-	bool m_eatNextRButtonUp = false;
-	CPoint m_pendingContextPoint{ -1, -1 };
 	bool m_labelEditing = false;
 	bool m_fileOperationActive = false;
 	bool m_closeAfterFileOperation = false;
@@ -193,25 +194,24 @@ private:
 	CRect r_Locate = { 0, 0, 0, 0 };
 	CRect r_Pin = { 0, 0, 0, 0 };
 	CRect r_Close = { 0, 0, 0, 0 };
+	CRect r_Title{}, r_Field{}, r_Edit{}, r_Clear{}, r_Sort{}, r_Body{};
 
 	int CalcDisplayWidth() const;                // unified width clamp (pixels)
 	void CalcTopBarRects();
 	void LayoutChildren();
 	void ScheduleFilter();
 	void ApplyFilter();
-	void InitTreeIcons();
 
 	void StartOneShotTimer(const UINT_PTR timerId, const DWORD delayMs);
 	bool TimerExpired(const UINT_PTR timerId) const;
 	void DisarmTimers();
 
-	bool IsInTriggerBand(const CPoint& ptScreen) const;
-	bool IsInTriggerGrace(const CPoint& ptScreen) const;
+	DWORD RevealDelayAt(const CPoint& ptScreen, bool allowExit = false) const;
 	bool IsCursorOverDrawer() const;
 	bool IsAutoHideFrozen() const;
 	bool IsMouseCapturedInDrawer() const;
 
-	void RequestShow(bool byEdgeExit = false);
+	void RequestShow(DWORD delayMs);
 	void RequestHide();
 	void HideDrawer(bool bSuppressAutoShow = false, bool restoreFocus = true);
 	void UpdatePosition();
@@ -285,7 +285,7 @@ public:
 	// host (CMainFrame) integration points
 	bool IsDrawerVisible() const { return ::IsWindow(m_hWnd) && IsWindowVisible(); }
 	void OnHostMouseMove(const CPoint& ptScreen);
-	void OnHostMouseLeave();
+	void OnHostMouseLeave(const CPoint& lastInView);
 	void OnHostClick();
 	void ShowByShortcut();
 	void ToggleByUser();
@@ -316,6 +316,8 @@ protected:
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 	afx_msg void OnPaint();
 	afx_msg HBRUSH OnCtlColor(CDC* dc, CWnd* wnd, UINT type);
+	afx_msg void OnDrawItem(int id, LPDRAWITEMSTRUCT item);
+	afx_msg void OnMeasureItem(int id, LPMEASUREITEMSTRUCT item);
 	afx_msg void OnSearchChange();
 	afx_msg void OnSearchPlay();
 	afx_msg void OnTreeCustomDraw(NMHDR* pNMHDR, LRESULT* pResult);
@@ -341,7 +343,5 @@ protected:
 	afx_msg void OnTreeInfoTip(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeBeginLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
 	afx_msg void OnTreeEndLabelEdit(NMHDR* pNMHDR, LRESULT* pResult);
-	void ShowContextMenu(CPoint point, bool fromKeyboard = false);
-	afx_msg LRESULT OnContextReady(WPARAM, LPARAM);
 	afx_msg void OnContextMenu(CWnd* pWnd, CPoint point);
 };

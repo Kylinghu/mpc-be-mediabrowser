@@ -414,6 +414,20 @@ def check_async_tree(tree, fixture):
     check("F5 removes deleted file", wait_for(lambda: len(tree_children(tree, first)) == 43 and set(tree_children(tree, first)) == old_children))
     check("refresh retains expanded child directory", len(tree_children(tree, folder)) == 12)
 
+    # Continuous appends must not indefinitely defer notification of another file.
+    incoming = Path(fixture) / "in progress.part"
+    added = Path(fixture) / "incoming episode.mkv"
+    with incoming.open("wb") as stream:
+        added.touch()
+        def discovered():
+            stream.write(b"x")
+            stream.flush()
+            return child_named(tree, first, added.name)
+        check("new video appears during ongoing writes without F5", wait_for(discovered))
+    added.unlink()
+    incoming.unlink()
+    check("watch removes a vanished video", wait_for(lambda: not child_named(tree, first, added.name)))
+
 
 def child_named(tree, parent, name):
     for item in tree_children(tree, parent):
@@ -467,11 +481,14 @@ def check_file_operations(proc, tree, fixture):
     old_sub = os.path.join(fixture, os.path.splitext(old_name)[0] + ".en.srt")
     new_sub = os.path.join(fixture, os.path.splitext(new_name)[0] + ".en.srt")
     unrelated = os.path.join(fixture, os.path.splitext(old_name)[0] + "-unrelated.srt")
-    for sidecar in (old_sub, unrelated):
+    extra = [(Path(fixture) / (Path(old_name).stem + suffix), Path(fixture) / (Path(new_name).stem + suffix))
+             for suffix in (".zh-Hans-CN.ass", ".big5.srt")]
+    for sidecar in (old_sub, unrelated, *(a for a, _ in extra)):
         with open(sidecar, "w", encoding="utf-8") as stream:
             stream.write("1\n00:00:00,000 --> 00:00:01,000\nTest\n")
     check("native file rename editor opens", rename_item(tree, old, new_name))
     check("associated subtitle renamed", wait_for(lambda: os.path.isfile(new_sub) and not os.path.exists(old_sub)))
+    check("qualified Chinese subtitles follow rename", all(b.is_file() and not a.exists() for a, b in extra))
     check("unrelated subtitle preserved", os.path.isfile(unrelated))
     check("rename changes actual disk filename",
           wait_for(lambda: os.path.isfile(os.path.join(fixture, new_name))
@@ -665,9 +682,32 @@ def run_checks(proc, fixture):
           "onset=%s" % ("not observed" if close_onset is None else "%.0fms" % close_onset))
     check("auto-hide finishes promptly", hidden and hide_ms <= 400, "elapsed=%.0fms" % hide_ms)
 
-    # 4. Esc close + re-trigger suppression
-    move_cursor(band_x, band_y)
-    check("re-trigger after leave", wait_visible(dw, 0.8))
+    # 4. Use the settled drawer edge, not the desktop edge. A normal
+    # window and a maximized window must both open from inside the video.
+    get_dpi = getattr(user32, "GetDpiForWindow", None)
+    if get_dpi:
+        get_dpi.argtypes = [wt.HWND]
+        dpi = get_dpi(main_hwnd) or 96
+        move_cursor(drc.right - (40 * dpi + 48) // 96, band_y)
+        time.sleep(0.22)
+        check("40 DIP outside activation band", not user32.IsWindowVisible(dw))
+        # Skip the hot band entirely, then return from just outside the view.
+        # A normal window has room to overshoot on the test monitor.
+        overshoot = drc.right + (8 * dpi + 48) // 96
+        if overshoot < user32.GetSystemMetrics(0):
+            move_cursor(overshoot, band_y)
+            check("rightward swipe crossing the edge opens", wait_for(lambda: user32.IsWindowVisible(dw), .5))
+            move_cursor(drc.right - (60 * dpi + 48) // 96, band_y)
+            check("swipe remains open on entering drawer", wait_visible(dw))
+            move_cursor(center_x, band_y)
+            check("swipe hides normally after leaving", wait_hidden(dw))
+        move_cursor(drc.right - (24 * dpi + 48) // 96, band_y)
+        check("24 DIP inside activation band", wait_visible(dw, 0.8))
+    else:
+        move_cursor(band_x, band_y)
+        check("re-trigger after leave", wait_visible(dw, 0.8))
+
+    # Esc suppresses reopening across both the extended and fast bands.
     user32.PostMessageW(main_hwnd, WM_KEYDOWN, VK_ESCAPE, 0)
     check("Esc closes drawer", wait_hidden(dw, 0.8))
     time.sleep(0.15)
@@ -679,7 +719,7 @@ def run_checks(proc, fixture):
     move_cursor(band_x, band_y)
     check("re-shows after leaving band", wait_visible(dw, 0.8))
 
-    # Close with the pointer inside the drawer but outside the 8-DIP band.
+    # Close with the pointer inside the drawer but outside the entire activation band.
     # A stationary cursor must not reopen it; the next direct edge entry must.
     drc = rect_of(dw)
     move_cursor((drc.left + drc.right) // 2, band_y)

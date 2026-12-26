@@ -1925,9 +1925,9 @@ LRESULT CMainFrame::OnMediaBrowserForceHide(WPARAM wParam, LPARAM lParam)
 	return 0;
 }
 
-void CMainFrame::OnViewMouseLeave()
+void CMainFrame::OnViewMouseLeave(const CPoint& lastInView)
 {
-	m_wndMediaBrowser.OnHostMouseLeave();
+	m_wndMediaBrowser.OnHostMouseLeave(lastInView);
 }
 
 
