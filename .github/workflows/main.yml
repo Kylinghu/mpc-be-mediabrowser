@@ -27,6 +27,8 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 60
+    env:
+      DRAWER_TEST: ${{ github.ref == 'refs/heads/fix/mediabrowser-stable-drawer' }}
 
     steps:
       - name: Checkout repository
@@ -46,11 +48,18 @@ jobs:
         shell: pwsh
 
       - name: Clean
+        if: env.DRAWER_TEST != 'true'
         run: |
           .\\build.bat Clean All NoWait
         shell: pwsh
 
+      - name: Build MPC-BE x64 for drawer checks
+        if: env.DRAWER_TEST == 'true'
+        run: .\build.bat Build x64 Main Release NoWait
+        shell: pwsh
+
       - name: Build MPC-BE
+        if: env.DRAWER_TEST != 'true'
         run: |
           .\\build.bat Build Packages NoWait
         shell: pwsh
@@ -59,11 +68,35 @@ jobs:
         run: |
           $env:PATH = "C:\MSYS\mingw\bin;$env:PATH"
           C:\MSYS\mingw\bin\g++.exe -std=c++17 -O2 tests/mediabrowser/motion_test.cpp -o motion_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\motion_test.exe
-          Remove-Item -Force motion_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath motion_test.exe
         shell: pwsh
 
+      - name: Check drawer layout and DPI
+        if: env.DRAWER_TEST == 'true'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\MSYS\mingw\bin;$env:PATH"
+          g++.exe -std=c++17 -O2 tests/mediabrowser/layout_test.cpp -o layout_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\layout_test.exe
+
+      - name: Check native drawer with temporary video and profile
+        if: env.DRAWER_TEST == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: python -X utf8 -B -u tests/mediabrowser/gui_step1_check.py --playback
+
+      - name: Check native menu switching and cancellation
+        if: always() && !cancelled() && env.DRAWER_TEST == 'true' && hashFiles('_bin/mpc-be_x64/mpc-be64.exe') != ''
+        timeout-minutes: 3
+        shell: pwsh
+        run: python -X utf8 -B -u tests/mediabrowser/recycle_menu_check.py --click-fixture
+
       - name: Upload Installer x64
+        if: env.DRAWER_TEST != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: "Installer x64" 
@@ -71,6 +104,7 @@ jobs:
           compression-level: 0
 
       - name: Upload Zip x64
+        if: env.DRAWER_TEST != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: "Zip x64" 
@@ -78,6 +112,7 @@ jobs:
           compression-level: 0
 
       - name: Upload Installer x86
+        if: env.DRAWER_TEST != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: "Installer x86" 
@@ -85,6 +120,7 @@ jobs:
           compression-level: 0
 
       - name: Upload Zip x86
+        if: env.DRAWER_TEST != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: "Zip x86" 
